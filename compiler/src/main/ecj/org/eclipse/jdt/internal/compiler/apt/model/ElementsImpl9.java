@@ -289,7 +289,7 @@ public class ElementsImpl9 extends ElementsImpl {
 		}
 		return null;
 	}
-	@Override
+	// [PATCH ECJ] no @Override: Elements.getEnumConstantBody is JDK 22+ API, we compile against the JDK 21 API
 	public TypeElement getEnumConstantBody(VariableElement enumConstant) {
 		switch(enumConstant.getKind()) {
 			case ENUM_CONSTANT -> {
@@ -381,11 +381,4 @@ public class ElementsImpl9 extends ElementsImpl {
 		char[] formatTextBlock = TextBlockUtil.formatTextBlock(contentLines, textBlockIndent);
 		return new String(formatTextBlock);
 	}
-	@Override
-    public DocCommentKind getDocCommentKind(Element e) {
-		char[] unparsed = getUnparsedDocComment(e);
-		if (unparsed == null)
-			return null;
-		return isTraditionalJavadoc(unparsed) ? DocCommentKind.TRADITIONAL : DocCommentKind.END_OF_LINE;
-    }
 }

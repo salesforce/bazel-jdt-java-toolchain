@@ -570,7 +570,7 @@ public class TypesImpl implements Types {
         return (PrimitiveType) this._env.getFactory().newTypeMirror(unboxed);
     }
 
-	@Override
+	// [PATCH ECJ] no @Override: Types.stripAnnotations is newer than the JDK 21 API we compile against
 	@SuppressWarnings("unchecked")
 	public <T extends TypeMirror> T stripAnnotations(T t) {
         if (t instanceof TypeMirrorImpl typeImpl) {

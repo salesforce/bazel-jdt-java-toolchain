@@ -41,6 +41,7 @@ import org.eclipse.jdt.internal.compiler.CompilationResult;
 import org.eclipse.jdt.internal.compiler.DefaultErrorHandlingPolicies;
 import org.eclipse.jdt.internal.compiler.classfmt.ClassFileReader;
 import org.eclipse.jdt.internal.compiler.classfmt.ExternalAnnotationDecorator;
+import org.eclipse.jdt.internal.compiler.env.AccessRestriction;
 import org.eclipse.jdt.internal.compiler.env.AccessRuleSet;
 import org.eclipse.jdt.internal.compiler.env.IModule;
 import org.eclipse.jdt.internal.compiler.env.IModuleAwareNameEnvironment;
@@ -54,6 +55,10 @@ import org.eclipse.jdt.internal.compiler.lookup.ModuleBinding;
 import org.eclipse.jdt.internal.compiler.parser.Parser;
 import org.eclipse.jdt.internal.compiler.problem.DefaultProblemFactory;
 import org.eclipse.jdt.internal.compiler.problem.ProblemReporter;
+import org.eclipse.jdt.internal.compiler.env.IBinaryType;
+import org.eclipse.jdt.internal.compiler.env.ICompilationUnit;
+import org.eclipse.jdt.internal.compiler.env.ISourceType;
+import org.eclipse.jdt.internal.compiler.lookup.ReferenceBinding;
 import org.eclipse.jdt.internal.compiler.util.JRTUtil;
 import org.eclipse.jdt.internal.compiler.util.SuffixConstants;
 import org.eclipse.jdt.internal.compiler.util.Util;
@@ -62,6 +67,43 @@ public class FileSystem implements IModuleAwareNameEnvironment, SuffixConstants 
 
 	// Keep the type as ArrayList and not List as there are clients that are already written to expect ArrayList.
 	public static ArrayList<FileSystem.Classpath> EMPTY_CLASSPATH = new ArrayList<>();
+
+	public static class ClasspathAnswer extends NameEnvironmentAnswer {
+
+		public final Classpath source;
+
+		public ClasspathAnswer(IBinaryType binaryType, AccessRestriction accessRestriction, char[] module, Classpath source) {
+			super(binaryType, accessRestriction, module);
+			this.source = source;
+		}
+
+		public ClasspathAnswer(IBinaryType binaryType, AccessRestriction accessRestriction, Classpath source) {
+			super(binaryType, accessRestriction);
+			this.source = source;
+		}
+
+		public ClasspathAnswer(ICompilationUnit compilationUnit, AccessRestriction accessRestriction, char[] module, Classpath source) {
+			super(compilationUnit, accessRestriction, module);
+			this.source = source;
+		}
+
+		public ClasspathAnswer(ICompilationUnit compilationUnit, AccessRestriction accessRestriction, Classpath source) {
+			super(compilationUnit, accessRestriction);
+			this.source = source;
+		}
+
+		public ClasspathAnswer(ISourceType[] sourceTypes, AccessRestriction accessRestriction,
+				String externalAnnotationPath, char[] module, Classpath source) {
+			super(sourceTypes, accessRestriction, externalAnnotationPath, module);
+			this.source = source;
+		}
+
+		public ClasspathAnswer(ReferenceBinding binding, ModuleBinding module, Classpath source) {
+			super(binding, module);
+			this.source = source;
+		}
+
+	}
 
 	/**
 	 * A <code>Classpath</code>, even though an IModuleLocation, can represent a plain
@@ -85,8 +127,8 @@ public class FileSystem implements IModuleAwareNameEnvironment, SuffixConstants 
 		void setPathKind(PathKind kind);
 		PathKind getPathKind();
 		char[][][] findTypeNames(String qualifiedPackageName, String moduleName);
-		NameEnvironmentAnswer findClass(char[] typeName, String qualifiedPackageName, String moduleName, String qualifiedBinaryFileName);
-		NameEnvironmentAnswer findClass(char[] typeName, String qualifiedPackageName, String moduleName, String qualifiedBinaryFileName, boolean asBinaryOnly);
+		ClasspathAnswer findClass(char[] typeName, String qualifiedPackageName, String moduleName, String qualifiedBinaryFileName);
+		ClasspathAnswer findClass(char[] typeName, String qualifiedPackageName, String moduleName, String qualifiedBinaryFileName, boolean asBinaryOnly);
 		boolean isPackage(String qualifiedPackageName, /*@Nullable*/String moduleName);
 		default boolean hasModule() { return getModule() != null; }
 		default boolean hasCUDeclaringPackage(String qualifiedPackageName, Function<CompilationUnit, String> pkgNameExtractor) {
@@ -182,6 +224,7 @@ public class FileSystem implements IModuleAwareNameEnvironment, SuffixConstants 
 	private static HashMap<File, Classpath> JRT_CLASSPATH_CACHE = null;
 	protected Map<String,Classpath> moduleLocations = new HashMap<>();
 	private Consumer<NameEnvironmentAnswer> nameEnvironmentAnswerListener; // a listener for findType* answers
+	public Consumer<ClasspathAnswer> nameEnvironmentListener = null; // listener for findType* methods
 
 	/** Tasks resulting from --add-reads or --add-exports command line options. */
 	Map<String,UpdatesByKind> moduleUpdates = new HashMap<>();
@@ -458,8 +501,8 @@ private static String convertPathSeparators(String path) {
 		 : path.replace('/', '\\');
 }
 @SuppressWarnings("resource") // don't close classpathEntry.zipFile, which we don't own
-private NameEnvironmentAnswer findClass(String qualifiedTypeName, char[] typeName, boolean asBinaryOnly, /*NonNull*/char[] moduleName) {
-	NameEnvironmentAnswer answer = internalFindClass(qualifiedTypeName, typeName, asBinaryOnly, moduleName);
+private ClasspathAnswer findClass(String qualifiedTypeName, char[] typeName, boolean asBinaryOnly, /*NonNull*/char[] moduleName) {
+	ClasspathAnswer answer = internalFindClass(qualifiedTypeName, typeName, asBinaryOnly, moduleName);
 	if (this.annotationsFromClasspath && answer != null && answer.getBinaryType() instanceof ClassFileReader) {
 		for (Classpath classpathEntry : this.classpaths) {
 			if (classpathEntry.hasAnnotationFileFor(qualifiedTypeName)) {
@@ -490,9 +533,13 @@ private NameEnvironmentAnswer findClass(String qualifiedTypeName, char[] typeNam
 	return notify(answer);
 }
 
-private NameEnvironmentAnswer notify(NameEnvironmentAnswer answer) {
+private ClasspathAnswer notify(ClasspathAnswer answer) {
 	if(answer == null) {
 		return answer;
+	}
+	// [PATCH ECJ] listener that is told which classpath entry provided the answer
+	if (this.nameEnvironmentListener != null) {
+		this.nameEnvironmentListener.accept(answer);
 	}
 	Consumer<NameEnvironmentAnswer> listener = this.nameEnvironmentAnswerListener;
 	if(listener != null) {
@@ -501,7 +548,7 @@ private NameEnvironmentAnswer notify(NameEnvironmentAnswer answer) {
 	return answer;
 }
 
-private NameEnvironmentAnswer internalFindClass(String qualifiedTypeName, char[] typeName, boolean asBinaryOnly, /*NonNull*/char[] moduleName) {
+private ClasspathAnswer internalFindClass(String qualifiedTypeName, char[] typeName, boolean asBinaryOnly, /*NonNull*/char[] moduleName) {
 	if (this.knownFileNames.contains(qualifiedTypeName)) return null; // looking for a file which we know was provided at the beginning of the compilation
 
 	String qualifiedBinaryFileName = qualifiedTypeName + SUFFIX_STRING_class;
@@ -523,12 +570,12 @@ private NameEnvironmentAnswer internalFindClass(String qualifiedTypeName, char[]
 		return null;
 	}
 	String qp2 = File.separatorChar == '/' ? qualifiedPackageName : qualifiedPackageName.replace('/', File.separatorChar);
-	NameEnvironmentAnswer suggestedAnswer = null;
+	ClasspathAnswer suggestedAnswer = null;
 	if (qualifiedPackageName == qp2) {
 		for (Classpath classpath : this.classpaths) {
 			if (!strategy.matches(classpath, Classpath::hasModule))
 				continue;
-			NameEnvironmentAnswer answer = classpath.findClass(typeName, qualifiedPackageName, null, qualifiedBinaryFileName, asBinaryOnly);
+			ClasspathAnswer answer = classpath.findClass(typeName, qualifiedPackageName, null, qualifiedBinaryFileName, asBinaryOnly);
 			if (answer != null) {
 				if (answer.moduleName() != null && !this.moduleLocations.containsKey(String.valueOf(answer.moduleName())))
 					continue; // type belongs to an unobservable module
@@ -545,7 +592,7 @@ private NameEnvironmentAnswer internalFindClass(String qualifiedTypeName, char[]
 		for (Classpath p : this.classpaths) {
 			if (!strategy.matches(p, Classpath::hasModule))
 				continue;
-			NameEnvironmentAnswer answer = !(p instanceof ClasspathDirectory)
+			ClasspathAnswer answer = !(p instanceof ClasspathDirectory)
 				? p.findClass(typeName, qualifiedPackageName, null, qualifiedBinaryFileName, asBinaryOnly)
 				: p.findClass(typeName, qp2, null, qb2, asBinaryOnly);
 			if (answer != null) {
@@ -564,7 +611,7 @@ private NameEnvironmentAnswer internalFindClass(String qualifiedTypeName, char[]
 }
 
 @Override
-public NameEnvironmentAnswer findType(char[][] compoundName, char[] moduleName) {
+public ClasspathAnswer findType(char[][] compoundName, char[] moduleName) {
 	if (compoundName != null)
 		return findClass(
 			new String(CharOperation.concatWith(compoundName, '/')),
@@ -616,7 +663,7 @@ public char[][][] findTypeNames(char[][] packageName) {
 }
 
 @Override
-public NameEnvironmentAnswer findType(char[] typeName, char[][] packageName, char[] moduleName) {
+public ClasspathAnswer findType(char[] typeName, char[][] packageName, char[] moduleName) {
 	if (typeName != null)
 		return findClass(
 			new String(CharOperation.concatWith(packageName, typeName, '/')),

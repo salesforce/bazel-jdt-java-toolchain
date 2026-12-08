@@ -35,10 +35,10 @@ import org.eclipse.jdt.core.compiler.CharOperation;
 import org.eclipse.jdt.internal.compiler.CompilationResult;
 import org.eclipse.jdt.internal.compiler.ast.CompilationUnitDeclaration;
 import org.eclipse.jdt.internal.compiler.batch.FileSystem.Classpath;
+import org.eclipse.jdt.internal.compiler.batch.FileSystem.ClasspathAnswer;
 import org.eclipse.jdt.internal.compiler.classfmt.ClassFileReader;
 import org.eclipse.jdt.internal.compiler.classfmt.ClassFormatException;
 import org.eclipse.jdt.internal.compiler.env.IModule;
-import org.eclipse.jdt.internal.compiler.env.NameEnvironmentAnswer;
 import org.eclipse.jdt.internal.compiler.parser.Parser;
 import org.eclipse.jdt.internal.compiler.tool.ModuleLocationHandler.LocationWrapper;
 import org.eclipse.jdt.internal.compiler.util.JRTUtil;
@@ -97,7 +97,7 @@ public class ClasspathJsr199 extends ClasspathLocation {
 	}
 
 	@Override
-	public NameEnvironmentAnswer findClass(char[] typeName, String qualifiedPackageName, String moduleName,
+	public ClasspathAnswer findClass(char[] typeName, String qualifiedPackageName, String moduleName,
 			String aQualifiedBinaryFileName, boolean asBinaryOnly) {
 		if (this.jrt != null) {
 			return this.jrt.findClass(typeName, qualifiedPackageName, moduleName, aQualifiedBinaryFileName, asBinaryOnly);
@@ -126,14 +126,14 @@ public class ClasspathJsr199 extends ClasspathLocation {
 				// (e. g. Windows), make a case sensitive comparison of class name and type name from reader. The
 				// reader contains the CASE SENSITIVE type name.
 				return  reader != null && className.equals(new String(reader.getName()))
-					? new NameEnvironmentAnswer(reader, fetchAccessRestriction(qualifiedBinaryFileName), answerModule)
+					? new ClasspathAnswer(reader, fetchAccessRestriction(qualifiedBinaryFileName), answerModule, this)
 					: null;
 			} else {
 				if (this.initialJavaFileObjects != null && this.initialJavaFileObjects.contains(jfo))
 					return null; // refuse to re-add an initial file (possibly via a wrong module?)
 				CompilationUnit cu = readCompilationUnit(jfo, this.encoding);
 				cu.module = answerModule;
-				return new NameEnvironmentAnswer(cu, fetchAccessRestriction(qualifiedBinaryFileName), answerModule);
+				return new ClasspathAnswer(cu, fetchAccessRestriction(qualifiedBinaryFileName), answerModule, this);
 			}
 		} catch (ClassFormatException e) {
 			// treat as if class file is missing
@@ -358,7 +358,7 @@ public class ClasspathJsr199 extends ClasspathLocation {
 	}
 
 	@Override
-	public NameEnvironmentAnswer findClass(char[] typeName, String qualifiedPackageName,
+	public ClasspathAnswer findClass(char[] typeName, String qualifiedPackageName,
 			String moduleName, String qualifiedBinaryFileName) {
 		//
 		return findClass(typeName, qualifiedPackageName, moduleName, qualifiedBinaryFileName, false);

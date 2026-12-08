@@ -23,12 +23,12 @@ public class CaptureBinding18 extends CaptureBinding {
 
 	TypeBinding[] upperBounds;
 	private final char[] originalName;
-	private final CaptureBinding18 prototype;
 
 	public CaptureBinding18(ReferenceBinding contextType, char[] sourceName, char[] originalName, int start, int end, int captureID, LookupEnvironment environment) {
 		super(contextType, sourceName, start, end, captureID, environment);
 		this.originalName = originalName;
 		this.prototype = this;
+		this.superInterfaces = Binding.NO_SUPERINTERFACES;
 	}
 
 	private CaptureBinding18(CaptureBinding18 prototype) {
@@ -44,10 +44,9 @@ public class CaptureBinding18 extends CaptureBinding {
 		if (upperBounds.length > 0)
 			this.firstBound = upperBounds[0];
 		int numReferenceInterfaces = 0;
-		if (!isConsistentIntersection(upperBounds))
+		if (!isConsistentIntersection(upperBounds, InferenceContext18.SIMULATE_BUG_JDK_8026527))
 			return false;
-		for (int i = 0; i < upperBounds.length; i++) {
-			TypeBinding aBound = upperBounds[i];
+		for (TypeBinding aBound : upperBounds) {
 			if (aBound instanceof ReferenceBinding) {
 				if (this.superclass == null && aBound.isClass())
 					this.superclass = (ReferenceBinding) aBound;
@@ -59,14 +58,21 @@ public class CaptureBinding18 extends CaptureBinding {
 		}
 		this.superInterfaces = new ReferenceBinding[numReferenceInterfaces];
 		int idx = 0;
-		for (int i = 0; i < upperBounds.length; i++) {
-			TypeBinding aBound = upperBounds[i];
+		for (TypeBinding aBound : upperBounds) {
 			if (aBound.isInterface())
 				this.superInterfaces[idx++] = (ReferenceBinding) aBound;
 		}
 		if (this.superclass == null)
 			this.superclass = javaLangObject;
 		return true;
+	}
+
+	@Override
+	public ReferenceBinding setSuperClass(ReferenceBinding superclass) {
+		if (this.upperBounds == null) {
+			this.upperBounds = new ReferenceBinding[] { superclass };
+		}
+		return super.setSuperClass(superclass);
 	}
 
 	@Override
@@ -81,7 +87,7 @@ public class CaptureBinding18 extends CaptureBinding {
 
 	@Override
 	public MethodBinding[] getMethods(char[] selector) {
-		if (this.upperBounds.length == 1 && this.upperBounds[0] instanceof ReferenceBinding)
+		if (this.upperBounds != null && this.upperBounds.length == 1 && this.upperBounds[0] instanceof ReferenceBinding)
 			return ((ReferenceBinding)this.upperBounds[0]).getMethods(selector);
 		return super.getMethods(selector);
 	}
@@ -117,8 +123,7 @@ public class CaptureBinding18 extends CaptureBinding {
 		if (otherType == null) return false;
 		if (this.upperBounds != null) {
 			// from CaptureBinding:
-			for (int i = 0; i < this.upperBounds.length; i++) {
-				TypeBinding aBound = this.upperBounds[i];
+			for (TypeBinding aBound : this.upperBounds) {
 				// capture of ? extends X[]
 				if (aBound != null && aBound.isArrayType()) {
 					if (!aBound.isCompatibleWith(otherType))
@@ -180,10 +185,30 @@ public class CaptureBinding18 extends CaptureBinding {
 	}
 
 	@Override
+	public boolean isSubtypeOf(TypeBinding other, boolean simulatingBugJDK8026527) {
+		if (this.inRecursiveFunction)
+			return true;
+		this.inRecursiveFunction = true;
+		try {
+			if (super.isSubtypeOf(other, simulatingBugJDK8026527))
+				return true;
+			if (this.upperBounds != null) {
+				for (TypeBinding upper : this.upperBounds) {
+					if (upper.isSubtypeOf(other, simulatingBugJDK8026527))
+						return true;
+				}
+			}
+			return false;
+		} finally {
+			this.inRecursiveFunction = false;
+		}
+	}
+
+	@Override
 	public TypeBinding findSuperTypeOriginatingFrom(TypeBinding otherType) {
 		if (this.upperBounds != null && this.upperBounds.length > 1) {
-			for (int i = 0; i < this.upperBounds.length; i++) {
-				TypeBinding candidate = this.upperBounds[i].findSuperTypeOriginatingFrom(otherType);
+			for (TypeBinding upperBound : this.upperBounds) {
+				TypeBinding candidate = upperBound.findSuperTypeOriginatingFrom(otherType);
 				if (candidate != null)
 					return candidate;
 				// TODO: maybe we should double check about multiple candidates here,
@@ -286,8 +311,8 @@ public class CaptureBinding18 extends CaptureBinding {
 			if (this.lowerBound != null && !this.lowerBound.isProperType(admitCapture18))
 				return false;
 			if (this.upperBounds != null) {
-				for (int i = 0; i < this.upperBounds.length; i++) {
-					if (!this.upperBounds[i].isProperType(admitCapture18))
+				for (TypeBinding upperBound : this.upperBounds) {
+					if (!upperBound.isProperType(admitCapture18))
 						return false;
 				}
 			}
@@ -297,60 +322,54 @@ public class CaptureBinding18 extends CaptureBinding {
 		return true;
 	}
 
+	@Override
+	public CaptureBinding18 prototype() {
+		return (CaptureBinding18) this.prototype;
+	}
+
 	int recursionLevel = 0; // used to give a hint at recursive types without going into infinity
 
 	@Override
 	public char[] readableName() {
-		if (this.lowerBound == null && this.firstBound != null) {
-			if (this.prototype.recursionLevel < 2) {
-				try {
-					this.prototype.recursionLevel ++;
-					if (this.upperBounds != null && this.upperBounds.length > 1) {
-						StringBuilder sb = new StringBuilder();
-						sb.append(this.upperBounds[0].readableName());
-						for (int i = 1; i < this.upperBounds.length; i++)
-							sb.append('&').append(this.upperBounds[i].readableName());
-						int len = sb.length();
-						char[] name = new char[len];
-						sb.getChars(0, len, name, 0);
-						return name;
-					}
-					return this.firstBound.readableName();
-				} finally {
-					this.prototype.recursionLevel--;
-				}
-			} else {
-				return this.originalName;
-			}
-		}
-		return super.readableName();
+		return genericReadableName(false);
 	}
 
 	@Override
 	public char[] shortReadableName() {
-		if (this.lowerBound == null && this.firstBound != null) {
-			if (this.prototype.recursionLevel < 2) {
-				try {
-					this.prototype.recursionLevel++;
-					if (this.upperBounds != null && this.upperBounds.length > 1) {
-						StringBuilder sb = new StringBuilder();
-						sb.append(this.upperBounds[0].shortReadableName());
-						for (int i = 1; i < this.upperBounds.length; i++)
-							sb.append('&').append(this.upperBounds[i].shortReadableName());
-						int len = sb.length();
-						char[] name = new char[len];
-						sb.getChars(0, len, name, 0);
-						return name;
+		return genericReadableName(true);
+
+	}
+
+	private char[] genericReadableName(boolean makeShort) {
+		int dash = CharOperation.indexOf('-', this.sourceName);
+		StringBuilder sb = new StringBuilder();
+		sb.append("capture-").append(CharOperation.subarray(this.sourceName, 0, dash)); //$NON-NLS-1$
+		sb.append("-of ").append(this.originalName); //$NON-NLS-1$
+		if (this.prototype().recursionLevel == 0) {
+			try {
+				this.prototype().recursionLevel++;
+				if (this.upperBounds != null && this.upperBounds.length > 1) {
+					sb.append(" extends "); //$NON-NLS-1$
+					for (int i = 0; i < this.upperBounds.length; i++) {
+						if (i > 0) sb.append('&');
+						TypeBinding bound = this.upperBounds[i];
+						sb.append(makeShort ? bound.shortReadableName() : bound.readableName());
 					}
-					return this.firstBound.shortReadableName();
-				} finally {
-					this.prototype.recursionLevel--;
+				} else if (this.firstBound != null) {
+					sb.append(" extends "); //$NON-NLS-1$
+					sb.append(makeShort ? this.firstBound.shortReadableName() : this.firstBound.readableName());
 				}
-			} else {
-				return this.originalName;
+				if (this.lowerBound != null) {
+					sb.append(" super ").append(makeShort ? this.lowerBound.shortReadableName() : this.lowerBound.readableName()); //$NON-NLS-1$
+				}
+			} finally {
+				this.prototype().recursionLevel--;
 			}
 		}
-		return super.shortReadableName();
+		int len = sb.length();
+		char[] name = new char[len];
+		sb.getChars(0, len, name, 0);
+		return name;
 	}
 
 	@Override

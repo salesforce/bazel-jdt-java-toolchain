@@ -17,16 +17,21 @@
 package org.eclipse.jdt.internal.compiler.ast;
 
 import org.eclipse.jdt.internal.compiler.ASTVisitor;
-import org.eclipse.jdt.internal.compiler.impl.*;
-import org.eclipse.jdt.internal.compiler.classfmt.ClassFileConstants;
-import org.eclipse.jdt.internal.compiler.codegen.*;
-import org.eclipse.jdt.internal.compiler.flow.*;
-import org.eclipse.jdt.internal.compiler.lookup.*;
+import org.eclipse.jdt.internal.compiler.codegen.BranchLabel;
+import org.eclipse.jdt.internal.compiler.codegen.CodeStream;
+import org.eclipse.jdt.internal.compiler.flow.FlowContext;
+import org.eclipse.jdt.internal.compiler.flow.FlowInfo;
+import org.eclipse.jdt.internal.compiler.impl.BooleanConstant;
+import org.eclipse.jdt.internal.compiler.impl.Constant;
+import org.eclipse.jdt.internal.compiler.lookup.BlockScope;
+import org.eclipse.jdt.internal.compiler.lookup.LocalVariableBinding;
+import org.eclipse.jdt.internal.compiler.lookup.TypeBinding;
 
 public class UnaryExpression extends OperatorExpression {
 
 	public Expression expression;
 	public Constant optimizedBooleanConstant;
+	private int trueInitStateIndex = -1;
 
 	public UnaryExpression(Expression expression, int operator) {
 		this.expression = expression;
@@ -44,6 +49,7 @@ public class UnaryExpression extends OperatorExpression {
 				analyseCode(currentScope, flowContext, flowInfo).
 				asNegatedCondition();
 			flowContext.tagBits ^= FlowContext.INSIDE_NEGATION;
+			this.trueInitStateIndex = currentScope.methodScope().recordInitializationStates(flowInfo.initsWhenTrue());
 		} else {
 			flowInfo = this.expression.
 				analyseCode(currentScope, flowContext, flowInfo);
@@ -102,13 +108,21 @@ public class UnaryExpression extends OperatorExpression {
 							(falseLabel = new BranchLabel(codeStream)),
 							valueRequired);
 						if (valueRequired) {
-							codeStream.iconst_0();
+							if (this.trueInitStateIndex != -1) {
+								codeStream.removeNotDefinitelyAssignedVariables(currentScope, this.trueInitStateIndex);
+							}
+							Constant cst = this.expression.optimizedBooleanConstant();
+							boolean justNotTrue = cst != Constant.NotAConstant && cst.booleanValue() == false;
+							if (!justNotTrue)
+								codeStream.iconst_0();
 							if (falseLabel.forwardReferenceCount() > 0) {
-								codeStream.goto_(endifLabel = new BranchLabel(codeStream));
-								codeStream.decrStackSize(1);
+								endifLabel = null;
+								if (!justNotTrue)
+									codeStream.goto_(endifLabel = new BranchLabel(codeStream));
 								falseLabel.place();
 								codeStream.iconst_1();
-								endifLabel.place();
+								if (endifLabel != null)
+									endifLabel.place();
 							}
 						} else { // 6596: if (!(a && b)){} - must still place falseLabel
 							falseLabel.place();
@@ -235,11 +249,8 @@ public class UnaryExpression extends OperatorExpression {
 		}
 		int expressionTypeID = expressionType.id;
 		// autoboxing support
-		boolean use15specifics = scope.compilerOptions().sourceLevel >= ClassFileConstants.JDK1_5;
-		if (use15specifics) {
-			if (!expressionType.isBaseType()) {
-				expressionTypeID = scope.environment().computeBoxingType(expressionType).id;
-			}
+		if (!expressionType.isBaseType()) {
+			expressionTypeID = scope.environment().computeBoxingType(expressionType).id;
 		}
 		if (expressionTypeID > 15) {
 			this.constant = Constant.NotAConstant;
@@ -314,14 +325,6 @@ public class UnaryExpression extends OperatorExpression {
 			CastExpression.checkNeedForArgumentCast(scope, tableId, operatorSignature, this.expression, expressionTypeID);
 		}
 		return this.resolvedType;
-	}
-	@Override
-	public boolean containsPatternVariable() {
-		return this.expression.containsPatternVariable();
-	}
-	@Override
-	public LocalDeclaration getPatternVariable() {
-		return this.expression.getPatternVariable();
 	}
 
 	@Override

@@ -31,7 +31,6 @@ package org.eclipse.jdt.internal.compiler.ast;
 
 import java.util.List;
 import java.util.function.BiPredicate;
-
 import org.eclipse.jdt.core.compiler.CharOperation;
 import org.eclipse.jdt.internal.compiler.ASTVisitor;
 import org.eclipse.jdt.internal.compiler.CompilationResult;
@@ -42,18 +41,7 @@ import org.eclipse.jdt.internal.compiler.flow.ExceptionHandlingFlowContext;
 import org.eclipse.jdt.internal.compiler.flow.FlowContext;
 import org.eclipse.jdt.internal.compiler.flow.FlowInfo;
 import org.eclipse.jdt.internal.compiler.impl.CompilerOptions;
-import org.eclipse.jdt.internal.compiler.lookup.BlockScope;
-import org.eclipse.jdt.internal.compiler.lookup.ClassScope;
-import org.eclipse.jdt.internal.compiler.lookup.ExtraCompilerModifiers;
-import org.eclipse.jdt.internal.compiler.lookup.FieldBinding;
-import org.eclipse.jdt.internal.compiler.lookup.LocalTypeBinding;
-import org.eclipse.jdt.internal.compiler.lookup.MemberTypeBinding;
-import org.eclipse.jdt.internal.compiler.lookup.ReferenceBinding;
-import org.eclipse.jdt.internal.compiler.lookup.TagBits;
-import org.eclipse.jdt.internal.compiler.lookup.TypeBinding;
-import org.eclipse.jdt.internal.compiler.lookup.TypeConstants;
-import org.eclipse.jdt.internal.compiler.lookup.TypeIds;
-import org.eclipse.jdt.internal.compiler.lookup.TypeVariableBinding;
+import org.eclipse.jdt.internal.compiler.lookup.*;
 import org.eclipse.jdt.internal.compiler.parser.Parser;
 import org.eclipse.jdt.internal.compiler.problem.AbortMethod;
 import org.eclipse.jdt.internal.compiler.problem.ProblemSeverities;
@@ -100,8 +88,7 @@ public class MethodDeclaration extends AbstractMethodDeclaration {
 			// https://bugs.eclipse.org/bugs/show_bug.cgi?id=385780
 			if (this.typeParameters != null &&
 					!this.scope.referenceCompilationUnit().compilationResult.hasSyntaxError) {
-				for (int i = 0, length = this.typeParameters.length; i < length; ++i) {
-					TypeParameter typeParameter = this.typeParameters[i];
+				for (TypeParameter typeParameter : this.typeParameters) {
 					if ((typeParameter.binding.modifiers  & ExtraCompilerModifiers.AccLocallyUsed) == 0) {
 						this.scope.problemReporter().unusedTypeParameter(typeParameter);
 					}
@@ -117,7 +104,7 @@ public class MethodDeclaration extends AbstractMethodDeclaration {
 					FlowInfo.DEAD_END);
 
 			// nullity, owning and mark as assigned
-			analyseArguments(classScope.environment(), flowInfo, flowContext, this.arguments, this.binding);
+			analyseArguments(this.scope, flowInfo, flowContext, this.arguments, this.binding);
 
 			BiPredicate<TypeBinding, ReferenceBinding> condition = (argType, declClass) -> {
 				ReferenceBinding enclosingType = argType.enclosingType();
@@ -168,8 +155,7 @@ public class MethodDeclaration extends AbstractMethodDeclaration {
 			if (this.statements != null) {
 				boolean enableSyntacticNullAnalysisForFields = compilerOptions.enableSyntacticNullAnalysisForFields;
 				int complaintLevel = (flowInfo.reachMode() & FlowInfo.UNREACHABLE) == 0 ? Statement.NOT_COMPLAINED : Statement.COMPLAINED_FAKE_REACHABLE;
-				for (int i = 0, count = this.statements.length; i < count; i++) {
-					Statement stat = this.statements[i];
+				for (Statement stat : this.statements) {
 					if ((complaintLevel = stat.complainIfUnreachable(flowInfo, this.scope, complaintLevel, true)) < Statement.COMPLAINED_UNREACHABLE) {
 						flowInfo = stat.analyseCode(this.scope, methodContext, flowInfo);
 					}
@@ -201,7 +187,7 @@ public class MethodDeclaration extends AbstractMethodDeclaration {
 			this.scope.checkUnusedParameters(this.binding);
 			// check if the method could have been static
 			if (!this.binding.isStatic() && (this.bits & ASTNode.CanBeStatic) != 0 && !this.isDefaultMethod()) {
-				if(!this.binding.isOverriding() && !this.binding.isImplementing()) {
+				if(!this.binding.isOverriding() && !this.binding.isImplementing() && !this.binding.isSynchronized()) {
 					if (this.binding.isPrivate() || this.binding.isFinal() || this.binding.declaringClass.isFinal()) {
 						this.scope.problemReporter().methodCanBeDeclaredStatic(this);
 					} else {
@@ -219,8 +205,7 @@ public class MethodDeclaration extends AbstractMethodDeclaration {
 	@Override
 	public void getAllAnnotationContexts(int targetType, List allAnnotationContexts) {
 		AnnotationCollector collector = new AnnotationCollector(this.returnType, targetType, allAnnotationContexts);
-		for (int i = 0, max = this.annotations.length; i < max; i++) {
-			Annotation annotation = this.annotations[i];
+		for (Annotation annotation : this.annotations) {
 			annotation.traverse(collector, (BlockScope) null);
 		}
 	}
@@ -237,38 +222,21 @@ public class MethodDeclaration extends AbstractMethodDeclaration {
 	}
 
 	@Override
-	public boolean isMethod() {
-		return true;
+	public boolean isCandidateMain() {
+		if (this.binding == null)
+			return false;
+		return this.binding.isCandindateMain();
 	}
 
 	@Override
-	public RecordComponent getRecordComponent() {
-		if (this.arguments != null && this.arguments.length != 0)
-			return null;
-		ClassScope skope = this.scope.classScope();
-		TypeDeclaration typeDecl = skope.referenceContext;
-		if (!typeDecl.isRecord())
-			return null;
-		if (!(skope.referenceContext.isRecord()))
-			return null;
-		RecordComponent[] recComps = typeDecl.recordComponents;
-		if (recComps == null || recComps.length == 0)
-			return null;
-		for (RecordComponent recComp : recComps) {
-			if (recComp == null || recComp.name == null)
-				continue;
-			if (CharOperation.equals(this.selector, recComp.name)) {
-				return recComp;
-			}
-		}
-		return null;
+	public boolean isMethod() {
+		return true;
 	}
 
 	@Override
 	public void parseStatements(Parser parser, CompilationUnitDeclaration unit) {
 		//fill up the method body with statement
 		parser.parse(this, unit);
-		this.containsSwitchWithTry = parser.switchWithTry;
 	}
 
 	@Override
@@ -285,24 +253,29 @@ public class MethodDeclaration extends AbstractMethodDeclaration {
 			this.returnType.resolvedType = this.binding.returnType;
 			// record the return type binding
 		}
-		RecordComponent recordComponent = getRecordComponent();
-		if (recordComponent != null) {
-			/* JLS 14 Records Sec 8.10.3 */
+
+		final ReferenceBinding declaringClass = this.binding != null ? this.binding.declaringClass : null;
+		RecordComponent recordComponent = declaringClass != null && declaringClass.isRecord() && (this.arguments == null || this.arguments.length == 0) ?
+													declaringClass.getRecordComponent(this.selector) : null;
+		if (recordComponent != null) { // this is an accessor - does it pass muster ?
 			if (this.returnType != null && TypeBinding.notEquals(this.returnType.resolvedType, recordComponent.type.resolvedType))
-				this.scope.problemReporter().recordIllegalAccessorReturnType(this.returnType, recordComponent.type.resolvedType);
+				this.scope.problemReporter().componentAccessorReturnTypeMismatch(this.returnType, recordComponent.type.resolvedType);
 			if (this.typeParameters != null)
-				this.scope.problemReporter().recordAccessorMethodShouldNotBeGeneric(this);
+				this.scope.problemReporter().componentAccessorMethodShouldNotBeGeneric(this);
 			if (this.binding != null) {
-				if ((this.binding.modifiers & ClassFileConstants.AccPublic) == 0)
-					this.scope.problemReporter().recordAccessorMethodShouldBePublic(this);
-				if ((this.binding.modifiers & ClassFileConstants.AccStatic) != 0)
-					this.scope.problemReporter().recordAccessorMethodShouldNotBeStatic(this);
+				if (!this.binding.isPublic())
+					this.scope.problemReporter().componentAccessorMethodShouldBePublic(this);
+				if (this.binding.isStatic())
+					this.scope.problemReporter().componentAccessorMethodShouldNotBeStatic(this);
+				if ((this.binding.tagBits & TagBits.AnnotationOverride) == 0)
+					this.scope.problemReporter().componentAccessorMissingOverrideAnnotation(this);
 			}
 			if (this.thrownExceptions != null)
-				this.scope.problemReporter().recordAccessorMethodHasThrowsClause(this);
+				this.scope.problemReporter().componentAccessorMethodHasThrowsClause(this);
 		}
 		// check if method with constructor name
-		if (CharOperation.equals(this.scope.enclosingSourceType().sourceName, this.selector)) {
+		if (CharOperation.equals(this.scope.enclosingSourceType().sourceName, this.selector)
+				&& !this.scope.enclosingSourceType().isImplicitType()) {
 			this.scope.problemReporter().methodWithConstructorName(this);
 		}
 		// to check whether the method returns a type parameter not declared by it.
@@ -311,11 +284,10 @@ public class MethodDeclaration extends AbstractMethodDeclaration {
 			returnsUndeclTypeVar = true;
 		}
 		if (this.typeParameters != null) {
-			for (int i = 0, length = this.typeParameters.length; i < length; i++) {
-				TypeParameter typeParameter = this.typeParameters[i];
+			for (TypeParameter typeParameter : this.typeParameters) {
 				this.bits |= (typeParameter.bits & ASTNode.HasTypeAnnotations);
 				// typeParameter is already resolved from Scope#connectTypeVariables()
-				if (returnsUndeclTypeVar && TypeBinding.equalsEquals(this.typeParameters[i].binding, this.returnType.resolvedType)) {
+				if (returnsUndeclTypeVar && TypeBinding.equalsEquals(typeParameter.binding, this.returnType.resolvedType)) {
 					returnsUndeclTypeVar = false;
 				}
 			}
@@ -324,10 +296,9 @@ public class MethodDeclaration extends AbstractMethodDeclaration {
 		// check @Override annotation
 		final CompilerOptions compilerOptions = this.scope.compilerOptions();
 		checkOverride: {
-			// For a record component accessor method, don't bother with checking for override (JLS 15 9.6.4.4)
+			// For a record component accessor method, don't bother with checking for override
 			if (this.binding == null || recordComponent != null) break checkOverride;
 			long complianceLevel = compilerOptions.complianceLevel;
-			if (complianceLevel < ClassFileConstants.JDK1_5) break checkOverride;
 			int bindingModifiers = this.binding.modifiers;
 			boolean hasOverrideAnnotation = (this.binding.tagBits & TagBits.AnnotationOverride) != 0;
 			boolean hasUnresolvedArguments = (this.binding.tagBits & TagBits.HasUnresolvedArguments) != 0;
@@ -337,20 +308,18 @@ public class MethodDeclaration extends AbstractMethodDeclaration {
 					break checkOverride;
 				//	in 1.5, strictly for overriding superclass method
 				//	in 1.6 and above, also tolerate implementing interface method
-				if (complianceLevel >= ClassFileConstants.JDK1_6
-						&& ((bindingModifiers & (ClassFileConstants.AccStatic|ExtraCompilerModifiers.AccImplementing)) == ExtraCompilerModifiers.AccImplementing))
+				if ((bindingModifiers & (ClassFileConstants.AccStatic|ExtraCompilerModifiers.AccImplementing)) == ExtraCompilerModifiers.AccImplementing)
 					break checkOverride;
 				// claims to override, and doesn't actually do so
 				this.scope.problemReporter().methodMustOverride(this, complianceLevel);
 			} else {
 				//In case of  a concrete class method, we have to check if it overrides(in 1.5 and above) OR implements a method(1.6 and above).
 				//Also check if the method has a signature that is override-equivalent to that of any public method declared in Object.
-				if (!this.binding.declaringClass.isInterface()){
+				if (!declaringClass.isInterface()){
 						if((bindingModifiers & (ClassFileConstants.AccStatic|ExtraCompilerModifiers.AccOverriding)) == ExtraCompilerModifiers.AccOverriding) {
 							this.scope.problemReporter().missingOverrideAnnotation(this);
 						} else {
-							if(complianceLevel >= ClassFileConstants.JDK1_6
-								&& compilerOptions.reportMissingOverrideAnnotationForInterfaceMethodImplementation
+							if(compilerOptions.reportMissingOverrideAnnotationForInterfaceMethodImplementation
 								&& this.binding.isImplementing()) {
 									// actually overrides, but did not claim to do so
 									this.scope.problemReporter().missingOverrideAnnotationForInterfaceMethodImplementation(this);
@@ -361,8 +330,7 @@ public class MethodDeclaration extends AbstractMethodDeclaration {
 				else {	//For 1.6 and above only
 					//In case of a interface class method, we have to check if it overrides a method (isImplementing returns true in case it overrides)
 					//Also check if the method has a signature that is override-equivalent to that of any public method declared in Object.
-					if(complianceLevel >= ClassFileConstants.JDK1_6
-							&& compilerOptions.reportMissingOverrideAnnotationForInterfaceMethodImplementation
+					if(compilerOptions.reportMissingOverrideAnnotationForInterfaceMethodImplementation
 							&& (((bindingModifiers & (ClassFileConstants.AccStatic|ExtraCompilerModifiers.AccOverriding)) == ExtraCompilerModifiers.AccOverriding) || this.binding.isImplementing())){
 						// actually overrides, but did not claim to do so
 						this.scope.problemReporter().missingOverrideAnnotationForInterfaceMethodImplementation(this);
@@ -388,15 +356,14 @@ public class MethodDeclaration extends AbstractMethodDeclaration {
 					// the method HAS a body --> abstract native modifiers are forbidden
 					if (((this.modifiers & ClassFileConstants.AccNative) != 0) || ((this.modifiers & ClassFileConstants.AccAbstract) != 0))
 						this.scope.problemReporter().methodNeedingNoBody(this);
-					else if (this.binding == null || this.binding.isStatic() || (this.binding.declaringClass instanceof LocalTypeBinding) || returnsUndeclTypeVar) {
+					else if (this.binding == null || this.binding.isStatic() || (declaringClass instanceof LocalTypeBinding) || returnsUndeclTypeVar) {
 						// Cannot be static for one of the reasons stated above
 						this.bits &= ~ASTNode.CanBeStatic;
 					}
 				}
 				break;
 			case TypeDeclaration.INTERFACE_DECL :
-				if (compilerOptions.sourceLevel >= ClassFileConstants.JDK1_8
-						&& (this.modifiers & (ExtraCompilerModifiers.AccSemicolonBody | ClassFileConstants.AccAbstract)) == ExtraCompilerModifiers.AccSemicolonBody) {
+				if ((this.modifiers & (ExtraCompilerModifiers.AccSemicolonBody | ClassFileConstants.AccAbstract)) == ExtraCompilerModifiers.AccSemicolonBody) {
 					boolean isPrivateMethod = compilerOptions.sourceLevel >= ClassFileConstants.JDK9 && (this.modifiers & ClassFileConstants.AccPrivate) != 0;
 					if (isPrivateMethod || ((this.modifiers & (ClassFileConstants.AccStatic | ExtraCompilerModifiers.AccDefaultMethod)) != 0)) {
 							this.scope.problemReporter().methodNeedBody(this);

@@ -1,5 +1,5 @@
 /*******************************************************************************
- * Copyright (c) 2000, 2024 IBM Corporation and others.
+ * Copyright (c) 2000, 2025 IBM Corporation and others.
  *
  * This program and the accompanying materials
  * are made available under the terms of the Eclipse Public License 2.0
@@ -51,7 +51,9 @@ package org.eclipse.jdt.internal.compiler.lookup;
 
 import java.net.URI;
 import java.util.ArrayList;
-
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.Map;
 import org.eclipse.jdt.core.compiler.CharOperation;
 import org.eclipse.jdt.internal.compiler.ast.Annotation;
 import org.eclipse.jdt.internal.compiler.classfmt.AnnotationInfo;
@@ -62,22 +64,12 @@ import org.eclipse.jdt.internal.compiler.classfmt.MethodInfoWithAnnotations;
 import org.eclipse.jdt.internal.compiler.classfmt.NonNullDefaultAwareTypeAnnotationWalker;
 import org.eclipse.jdt.internal.compiler.classfmt.TypeAnnotationWalker;
 import org.eclipse.jdt.internal.compiler.codegen.ConstantPool;
-import org.eclipse.jdt.internal.compiler.env.ClassSignature;
-import org.eclipse.jdt.internal.compiler.env.EnumConstantSignature;
-import org.eclipse.jdt.internal.compiler.env.IBinaryAnnotation;
-import org.eclipse.jdt.internal.compiler.env.IBinaryElementValuePair;
-import org.eclipse.jdt.internal.compiler.env.IBinaryField;
-import org.eclipse.jdt.internal.compiler.env.IBinaryMethod;
-import org.eclipse.jdt.internal.compiler.env.IBinaryNestedType;
-import org.eclipse.jdt.internal.compiler.env.IBinaryType;
-import org.eclipse.jdt.internal.compiler.env.IBinaryTypeAnnotation;
-import org.eclipse.jdt.internal.compiler.env.IRecordComponent;
-import org.eclipse.jdt.internal.compiler.env.ITypeAnnotationWalker;
+import org.eclipse.jdt.internal.compiler.env.*;
 import org.eclipse.jdt.internal.compiler.impl.BooleanConstant;
 import org.eclipse.jdt.internal.compiler.impl.CompilerOptions;
 import org.eclipse.jdt.internal.compiler.impl.Constant;
 import org.eclipse.jdt.internal.compiler.problem.AbortCompilation;
-import org.eclipse.jdt.internal.compiler.util.SimpleLookupTable;
+import org.eclipse.jdt.internal.compiler.problem.ProblemReporter;
 import org.eclipse.jdt.internal.compiler.util.Util;
 
 /*
@@ -102,10 +94,11 @@ public class BinaryTypeBinding extends ReferenceBinding {
 	protected ReferenceBinding superclass;
 	protected ReferenceBinding enclosingType;
 	protected ReferenceBinding[] superInterfaces;
-	protected ReferenceBinding[] permittedSubtypes;
+	protected ReferenceBinding[] permittedTypes;
 	protected FieldBinding[] fields;
 	protected RecordComponentBinding[] components;
 	protected MethodBinding[] methods;
+	protected MethodBinding[] methodsInOriginalOrder;
 	protected ReferenceBinding[] memberTypes;
 	protected TypeVariableBinding[] typeVariables;
 	protected ModuleBinding module;
@@ -115,7 +108,8 @@ public class BinaryTypeBinding extends ReferenceBinding {
 	// For the link with the principle structure
 	protected LookupEnvironment environment;
 
-	protected SimpleLookupTable storedAnnotations = null; // keys are this ReferenceBinding & its fields and methods, value is an AnnotationHolder
+	protected Map<Binding, AnnotationHolder> storedAnnotations = null; // keys are this ReferenceBinding & its fields and methods, value is an AnnotationHolder
+	public IBinaryAnnotation binaryPreviewAnnotation; // captures the exact preview feature of a preview API
 
 	private ReferenceBinding containerAnnotationType;
 	int defaultNullness = 0;
@@ -256,6 +250,11 @@ public static TypeBinding resolveType(TypeBinding type, LookupEnvironment enviro
 	return type;
 }
 
+private static TypeBinding resolveType(TypeBinding type, LookupEnvironment environment, boolean convertGenericToRawType, boolean convertRawToGenericType) {
+	TypeBinding retVal = resolveType(type, environment, convertGenericToRawType);
+	return convertRawToGenericType ? retVal.actualType() : retVal;
+}
+
 /**
  * Default empty constructor for subclasses only.
  */
@@ -269,7 +268,7 @@ public BinaryTypeBinding(BinaryTypeBinding prototype) {
 	this.superclass = prototype.superclass;
 	this.enclosingType = prototype.enclosingType;
 	this.superInterfaces = prototype.superInterfaces;
-	this.permittedSubtypes = prototype.permittedSubtypes;
+	this.permittedTypes = prototype.permittedTypes;
 	this.fields = prototype.fields;
 	this.components = prototype.components;
 	this.methods = prototype.methods;
@@ -332,8 +331,6 @@ public BinaryTypeBinding(PackageBinding packageBinding, IBinaryType binaryType, 
 		this.tagBits |= TagBits.HasUnresolvedEnclosingType;
 		if (enclosingType().isStrictfp())
 			this.modifiers |= ClassFileConstants.AccStrictfp;
-		if (enclosingType().isDeprecated())
-			this.modifiers |= ExtraCompilerModifiers.AccDeprecatedImplicitly;
 	}
 	if (needFieldsAndMethods)
 		cachePartsFrom(binaryType, true);
@@ -366,9 +363,9 @@ public FieldBinding[] availableFields() {
 	}
 	FieldBinding[] availableFields = new FieldBinding[this.fields.length];
 	int count = 0;
-	for (int i = 0; i < this.fields.length; i++) {
+	for (FieldBinding field : this.fields) {
 		try {
-			availableFields[count] = resolveTypeFor(this.fields[i]);
+			availableFields[count] = resolveTypeFor(field);
 			count++;
 		} catch (AbortCompilation a){
 			// silent abort
@@ -392,12 +389,12 @@ private TypeVariableBinding[] addMethodTypeVariables(TypeVariableBinding[] metho
 	TypeVariableBinding[] combinedTypeVars = new TypeVariableBinding[total];
 	System.arraycopy(this.typeVariables, 0, combinedTypeVars, 0, this.typeVariables.length);
 	int size = this.typeVariables.length;
-	loop: for (int i = 0, len = methodTypeVars.length; i < len; i++) {
+	loop: for (TypeVariableBinding methodTypeVar : methodTypeVars) {
 		for (int j = this.typeVariables.length -1 ; j >= 0; j--) {
-			if (CharOperation.equals(methodTypeVars[i].sourceName, this.typeVariables[j].sourceName))
+			if (CharOperation.equals(methodTypeVar.sourceName, this.typeVariables[j].sourceName))
 				continue loop;
 		}
-		combinedTypeVars[size++] = methodTypeVars[i];
+		combinedTypeVars[size++] = methodTypeVar;
 	}
 	if (size != total) {
 		System.arraycopy(combinedTypeVars, 0, combinedTypeVars = new TypeVariableBinding[size], 0, size);
@@ -427,9 +424,9 @@ public MethodBinding[] availableMethods() {
 	}
 	MethodBinding[] availableMethods = new MethodBinding[this.methods.length];
 	int count = 0;
-	for (int i = 0; i < this.methods.length; i++) {
+	for (MethodBinding method : this.methods) {
 		try {
-			availableMethods[count] = resolveTypesFor(this.methods[i]);
+			availableMethods[count] = resolveTypesFor(method);
 			count++;
 		} catch (AbortCompilation a){
 			// silent abort
@@ -440,7 +437,18 @@ public MethodBinding[] availableMethods() {
 	return availableMethods;
 }
 
-void cachePartsFrom(IBinaryType binaryType, boolean needFieldsAndMethods) {
+final void cachePartsFrom(IBinaryType binaryType, boolean needFieldsAndMethods) {
+	try {
+		cachePartsFrom2(binaryType, needFieldsAndMethods);
+	} catch (AbortCompilation e) {
+		throw e;
+	} catch (RuntimeException e) { // may be a org.eclipse.core.runtime.OperationCanceledException
+		e.addSuppressed(new RuntimeException("RuntimeException loading " + new String(binaryType.getFileName()))); //$NON-NLS-1$
+		throw e;
+	}
+}
+
+private void cachePartsFrom2(IBinaryType binaryType, boolean needFieldsAndMethods) {
 	if (!isPrototype()) throw new IllegalStateException();
 	ReferenceBinding previousRequester = this.environment.requestingType;
 	this.environment.requestingType = this;
@@ -449,7 +457,7 @@ void cachePartsFrom(IBinaryType binaryType, boolean needFieldsAndMethods) {
 		// and still want to use binaries passed that point (e.g. type hierarchy resolver, see bug 63748).
 		this.typeVariables = Binding.NO_TYPE_VARIABLES;
 		this.superInterfaces = Binding.NO_SUPERINTERFACES;
-		this.permittedSubtypes = Binding.NO_PERMITTEDTYPES;
+		this.permittedTypes = Binding.NO_PERMITTED_TYPES;
 
 		// must retrieve member types in case superclass/interfaces need them
 		this.memberTypes = Binding.NO_MEMBER_TYPES;
@@ -467,7 +475,7 @@ void cachePartsFrom(IBinaryType binaryType, boolean needFieldsAndMethods) {
 		}
 
 		CompilerOptions globalOptions = this.environment.globalOptions;
-		long sourceLevel = globalOptions.originalSourceLevel;
+		long sourceLevel = globalOptions.sourceLevel;
 		/* https://bugs.eclipse.org/bugs/show_bug.cgi?id=324850, even in a 1.4 project, we
 		   must internalize type variables and observe any parameterization of super class
 		   and/or super interfaces in order to be able to detect overriding in the presence
@@ -488,8 +496,6 @@ void cachePartsFrom(IBinaryType binaryType, boolean needFieldsAndMethods) {
 		}
 		char[] typeSignature = binaryType.getGenericSignature(); // use generic signature even in 1.4
 		this.tagBits |= binaryType.getTagBits();
-		if (this.environment.globalOptions.complianceLevel < ClassFileConstants.JDK1_8)
-			this.tagBits &= ~TagBits.AnnotationForTypeUse; // avoid confusion with semantics that are not supported at 1.7-
 
 		char[][][] missingTypeNames = binaryType.getMissingTypeNames();
 		SignatureWrapper wrapper = null;
@@ -555,46 +561,25 @@ void cachePartsFrom(IBinaryType binaryType, boolean needFieldsAndMethods) {
 				types.toArray(this.superInterfaces);
 				this.tagBits |= TagBits.HasUnresolvedSuperinterfaces;
 			}
-
-			this.permittedSubtypes = Binding.NO_PERMITTEDTYPES;
-			if (!wrapper.atEnd()) {
-				// attempt to find each permitted type if it exists in the cache (otherwise - resolve it when requested)
-				java.util.ArrayList types = new java.util.ArrayList(2);
-				short rank = 0;
-				do {
-					types.add(this.environment.getTypeFromTypeSignature(wrapper, typeVars, this, missingTypeNames, toplevelWalker.toSupertype(rank++, wrapper.peekFullType())));
-				} while (!wrapper.atEnd());
-				this.permittedSubtypes = new ReferenceBinding[types.size()];
-				types.toArray(this.permittedSubtypes);
-				this.extendedTagBits |= ExtendedTagBits.HasUnresolvedPermittedSubtypes;
-			}
-
 		}
-		// fall back, in case we haven't got them from signature
-		char[][] permittedSubtypeNames = binaryType.getPermittedSubtypeNames();
-		if (this.permittedSubtypes == Binding.NO_PERMITTEDTYPES && permittedSubtypeNames != null) {
+		char[][] permittedSubtypesNames = binaryType.getPermittedSubtypesNames();
+		if (permittedSubtypesNames != null) {
 			this.modifiers |= ExtraCompilerModifiers.AccSealed;
-			int size = permittedSubtypeNames.length;
+			int size = permittedSubtypesNames.length;
 			if (size > 0) {
-				this.permittedSubtypes = new ReferenceBinding[size];
+				this.permittedTypes = new ReferenceBinding[size];
 				for (short i = 0; i < size; i++)
-					// attempt to find each superinterface if it exists in the cache (otherwise - resolve it when requested)
-					this.permittedSubtypes[i] = this.environment.getTypeFromConstantPoolName(permittedSubtypeNames[i], 0, -1, false, missingTypeNames, toplevelWalker.toSupertype(i, null));
+					// attempt to find each permitted type if it exists in the cache (otherwise - resolve it when requested)
+					this.permittedTypes[i] = this.environment.getTypeFromConstantPoolName(permittedSubtypesNames[i], 0, -1, false, missingTypeNames);
 			}
 		}
-		boolean canUseNullTypeAnnotations = this.environment.globalOptions.isAnnotationBasedNullAnalysisEnabled && this.environment.globalOptions.sourceLevel >= ClassFileConstants.JDK1_8;
+		boolean canUseNullTypeAnnotations = this.environment.globalOptions.isAnnotationBasedNullAnalysisEnabled;
 		if (canUseNullTypeAnnotations && this.externalAnnotationStatus.isPotentiallyUnannotatedLib()) {
 			if (this.superclass != null && this.superclass.hasNullTypeAnnotations()) {
 				this.externalAnnotationStatus = ExternalAnnotationStatus.TYPE_IS_ANNOTATED;
 			} else {
 				for (TypeBinding ifc : this.superInterfaces) {
 					if (ifc.hasNullTypeAnnotations()) {
-						this.externalAnnotationStatus = ExternalAnnotationStatus.TYPE_IS_ANNOTATED;
-						break;
-					}
-				}
-				for (TypeBinding permsub : this.permittedSubtypes) {
-					if (permsub.hasNullTypeAnnotations()) {
 						this.externalAnnotationStatus = ExternalAnnotationStatus.TYPE_IS_ANNOTATED;
 						break;
 					}
@@ -608,53 +593,30 @@ void cachePartsFrom(IBinaryType binaryType, boolean needFieldsAndMethods) {
 				iComponents = binaryType.getRecordComponents();
 				if (iComponents != null) {
 					createFields(iComponents, binaryType, sourceLevel, missingTypeNames, RECORD_INITIALIZATION);
+					this.tagBits |= TagBits.HasUnresolvedComponents;
 				}
 			}
 			IBinaryField[] iFields = binaryType.getFields();
 			createFields(iFields, binaryType, sourceLevel, missingTypeNames, FIELD_INITIALIZATION);
 			IBinaryMethod[] iMethods = createMethods(binaryType.getMethods(), binaryType, sourceLevel, missingTypeNames);
-			boolean isViewedAsDeprecated = isViewedAsDeprecated();
-			if (isViewedAsDeprecated) {
-				for (int i = 0, max = this.fields.length; i < max; i++) {
-					FieldBinding field = this.fields[i];
-					if (!field.isDeprecated()) {
-						field.modifiers |= ExtraCompilerModifiers.AccDeprecatedImplicitly;
-					}
-				}
-				for (int i = 0, max = this.methods.length; i < max; i++) {
-					MethodBinding method = this.methods[i];
-					if (!method.isDeprecated()) {
-						method.modifiers |= ExtraCompilerModifiers.AccDeprecatedImplicitly;
-					}
-				}
-			}
 			if (this.environment.globalOptions.isAnnotationBasedNullAnalysisEnabled) {
 				if (iComponents != null) {
 					for (int i = 0; i < iComponents.length; i++) {
-						// below 1.8 we still might use an annotation walker to discover external annotations:
 						ITypeAnnotationWalker fieldWalker = ITypeAnnotationWalker.EMPTY_ANNOTATION_WALKER;
-						if (sourceLevel < ClassFileConstants.JDK1_8)
-							fieldWalker = binaryType.enrichWithExternalAnnotationsFor(walker, iFields[i], this.environment);
 						scanFieldForNullAnnotation(iComponents[i], this.components[i], this.isEnum(), fieldWalker);
 					}
 				}
 				if (iFields != null) {
 					for (int i = 0; i < iFields.length; i++) {
-						// below 1.8 we still might use an annotation walker to discover external annotations:
 						ITypeAnnotationWalker fieldWalker = ITypeAnnotationWalker.EMPTY_ANNOTATION_WALKER;
-						if (sourceLevel < ClassFileConstants.JDK1_8)
-							fieldWalker = binaryType.enrichWithExternalAnnotationsFor(walker, iFields[i], this.environment);
 						scanFieldForNullAnnotation(iFields[i], this.fields[i], this.isEnum(), fieldWalker);
 					}
 				}
 				if (iMethods != null) {
 					for (int i = 0; i < iMethods.length; i++) {
-						// below 1.8 we still might use an annotation walker to discover external annotations:
 						// (not using walker, which has defaultNullness, because defaults on parameters & return will be applied
 						//  by ImplicitNullAnnotationVerifier, triggered per invocation via MessageSend.resolveType() et al)
 						ITypeAnnotationWalker methodWalker = ITypeAnnotationWalker.EMPTY_ANNOTATION_WALKER;
-						if (sourceLevel < ClassFileConstants.JDK1_8)
-							methodWalker = binaryType.enrichWithExternalAnnotationsFor(methodWalker, iMethods[i], this.environment);
 						scanMethodForNullAnnotation(iMethods[i], this.methods[i], methodWalker, canUseNullTypeAnnotations);
 					}
 				}
@@ -678,8 +640,8 @@ void cachePartsFrom(IBinaryType binaryType, boolean needFieldsAndMethods) {
 			}
 			for (IBinaryAnnotation annotation : declAnnotations) {
 				char[] typeName = annotation.getTypeName();
-				if (isPreviewFeature(typeName)) {
-					this.tagBits |= TagBits.AnnotationPreviewFeature;
+				if (CharOperation.equals(typeName, ConstantPool.PREVIEW_FEATURE)) {
+					this.binaryPreviewAnnotation = annotation;
 					break;
 				}
 			}
@@ -697,7 +659,6 @@ void cachePartsFrom(IBinaryType binaryType, boolean needFieldsAndMethods) {
 						if (CharOperation.equals(elementValuePair.name, TypeConstants.FOR_REMOVAL)) {
 							if (elementValuePair.value instanceof BooleanConstant && ((BooleanConstant) elementValuePair.value).booleanValue()) {
 								this.tagBits |= TagBits.AnnotationTerminallyDeprecated;
-								markImplicitTerminalDeprecation(this);
 							}
 						}
 					}
@@ -718,21 +679,6 @@ void cachePartsFrom(IBinaryType binaryType, boolean needFieldsAndMethods) {
 
 		this.environment.requestingType = previousRequester;
 	}
-}
-void markImplicitTerminalDeprecation(ReferenceBinding type) {
-	for (ReferenceBinding member : type.memberTypes()) {
-		member.tagBits |= TagBits.AnnotationTerminallyDeprecated;
-		markImplicitTerminalDeprecation(member);
-	}
-	MethodBinding[] methodsOfType = type.unResolvedMethods();
-	if (methodsOfType != null)
-		for (MethodBinding methodBinding : methodsOfType)
-			methodBinding.tagBits |= TagBits.AnnotationTerminallyDeprecated;
-
-	FieldBinding[] fieldsOfType = type.unResolvedFields();
-	if (fieldsOfType != null)
-		for (FieldBinding fieldBinding : fieldsOfType)
-			fieldBinding.tagBits |= TagBits.AnnotationTerminallyDeprecated;
 }
 
 /* When creating a method we need to pass in any default 'nullness' from a @NNBD immediately on this method. */
@@ -861,32 +807,33 @@ private void createFields(IBinaryField[] iFields, IBinaryType binaryType, long s
 			int size = iFields.length;
 			if (size > 0) {
 				VariableBinding[] fields1 = initialization.createResultArray(size);
-				boolean use15specifics = sourceLevel >= ClassFileConstants.JDK1_5;
 				boolean hasRestrictedAccess = hasRestrictedAccess();
 				int firstAnnotatedFieldIndex = -1;
 				for (int i = 0; i < size; i++) {
 					IBinaryField binaryField = iFields[i];
-					char[] fieldSignature = use15specifics ? binaryField.getGenericSignature() : null;
+					char[] fieldSignature = binaryField.getGenericSignature();
 					IBinaryAnnotation[] declAnnotations = binaryField.getAnnotations();
 					ITypeAnnotationWalker walker = getTypeAnnotationWalker(binaryField.getTypeAnnotations(), getNullDefaultFrom(declAnnotations));
-					if (sourceLevel >= ClassFileConstants.JDK1_8) { // below 1.8, external annotations will be attached later
-						walker = binaryType.enrichWithExternalAnnotationsFor(walker, iFields[i], this.environment);
-					}
+					walker = binaryType.enrichWithExternalAnnotationsFor(walker, iFields[i], this.environment);
 					walker = walker.toField();
 					TypeBinding type = fieldSignature == null
 						? this.environment.getTypeFromSignature(binaryField.getTypeName(), 0, -1, false, this, missingTypeNames, walker)
 						: this.environment.getTypeFromTypeSignature(new SignatureWrapper(fieldSignature), Binding.NO_TYPE_VARIABLES, this, missingTypeNames, walker);
 					VariableBinding field = initialization.createBinding(this, binaryField, type);
+					boolean forceStoreAnnotations = false;
 					if (declAnnotations != null) {
 						for (IBinaryAnnotation annotation : declAnnotations) {
 							char[] typeName = annotation.getTypeName();
-							if (isPreviewFeature(typeName)) {
-								field.tagBits |= TagBits.AnnotationPreviewFeature;
+							if (CharOperation.equals(typeName, ConstantPool.PREVIEW_FEATURE) && field instanceof FieldBinding realField) {
+								realField.binaryPreviewAnnotation = annotation;
+								break;
+							} else if (CharOperation.equals(typeName, ConstantPool.PREVIEW_FEATURE_JEP)) {
+								forceStoreAnnotations = true;
 								break;
 							}
 						}
 					}
-					boolean forceStoreAnnotations = !this.environment.globalOptions.storeAnnotations
+					forceStoreAnnotations |= !this.environment.globalOptions.storeAnnotations
 							&& (this.environment.globalOptions.sourceLevel >= ClassFileConstants.JDK9
 							&& binaryField.getAnnotations() != null
 							&& (binaryField.getTagBits() & TagBits.AnnotationDeprecated) != 0);
@@ -898,8 +845,7 @@ private void createFields(IBinaryField[] iFields, IBinaryType binaryType, long s
 							storedAnnotations(true, true); // for Java 9 @Deprecated we need to force storing annotations
 					}
 					field.id = i; // ordinal
-					if (use15specifics)
-						field.tagBits |= binaryField.getTagBits();
+					field.tagBits |= binaryField.getTagBits();
 					if (hasRestrictedAccess)
 						field.modifiers |= ExtraCompilerModifiers.AccRestrictedAccess;
 					if (fieldSignature != null)
@@ -925,19 +871,9 @@ private void createFields(IBinaryField[] iFields, IBinaryType binaryType, long s
 	}
 }
 
-private boolean isPreviewFeature(char[] typeName) {
-	int index = CharOperation.lastIndexOf('/', typeName);
-	if (index != -1)
-		typeName = CharOperation.subarray(typeName, index, typeName.length);
-	index = CharOperation.indexOf(ConstantPool.PREVIEW_FEATURE, typeName, true);
-	return index == 0;
-}
-
 private MethodBinding createMethod(IBinaryMethod method, IBinaryType binaryType, long sourceLevel, char[][][] missingTypeNames) {
 	if (!isPrototype()) throw new IllegalStateException();
 	int methodModifiers = method.getModifiers() | ExtraCompilerModifiers.AccUnresolved;
-	if (sourceLevel < ClassFileConstants.JDK1_5)
-		methodModifiers &= ~ClassFileConstants.AccVarargs; // vararg methods are not recognized until 1.5
 	if (isInterface() && (methodModifiers & ClassFileConstants.AccAbstract) == 0) {
 		// see https://bugs.eclipse.org/388954 superseded by https://bugs.eclipse.org/390889
 		if (((methodModifiers & ClassFileConstants.AccStatic) == 0
@@ -955,7 +891,6 @@ private MethodBinding createMethod(IBinaryMethod method, IBinaryType binaryType,
 	char[][] argumentNames = method.getArgumentNames();
 
 	IBinaryAnnotation[] declAnnotations = method.getAnnotations();
-	final boolean use15specifics = sourceLevel >= ClassFileConstants.JDK1_5;
 	/* https://bugs.eclipse.org/bugs/show_bug.cgi?id=324850, Since a 1.4 project can have a 1.5
 	   type as a super type and the 1.5 type could be generic, we must internalize usages of type
 	   variables properly in order to be able to apply substitutions and thus be able to detect
@@ -965,9 +900,7 @@ private MethodBinding createMethod(IBinaryMethod method, IBinaryType binaryType,
 	char[] methodSignature = method.getGenericSignature(); // always use generic signature, even in 1.4
 	if (methodSignature == null) { // no generics
 		char[] methodDescriptor = method.getMethodDescriptor();   // of the form (I[Ljava/jang/String;)V
-		if (sourceLevel >= ClassFileConstants.JDK1_8) { // below 1.8, external annotations will be attached later
-			walker = binaryType.enrichWithExternalAnnotationsFor(walker, method, this.environment);
-		}
+		walker = binaryType.enrichWithExternalAnnotationsFor(walker, method, this.environment);
 		int numOfParams = 0;
 		char nextChar;
 		int index = 0; // first character is always '(' so skip it
@@ -1042,15 +975,15 @@ private MethodBinding createMethod(IBinaryMethod method, IBinaryType binaryType,
 		}
 
 	} else {
-		if (sourceLevel >= ClassFileConstants.JDK1_8) { // below 1.8, external annotations will be attached later
+		if (this.environment.globalOptions.isAnnotationBasedNullAnalysisEnabled) {
 			walker = binaryType.enrichWithExternalAnnotationsFor(walker, method, this.environment);
-		}
-		if (walker == ITypeAnnotationWalker.EMPTY_ANNOTATION_WALKER && this.environment.globalOptions.isAnnotationBasedNullAnalysisEnabled) {
-			walker = provideSyntheticEEA(method, walker);
+			if (walker == ITypeAnnotationWalker.EMPTY_ANNOTATION_WALKER) {
+				walker = provideSyntheticEEA(method, walker);
+			}
 		}
 		methodModifiers |= ExtraCompilerModifiers.AccGenericSignature;
 		// MethodTypeSignature = ParameterPart(optional) '(' TypeSignatures ')' return_typeSignature ['^' TypeSignature (optional)]
-		SignatureWrapper wrapper = new SignatureWrapper(methodSignature, use15specifics);
+		SignatureWrapper wrapper = new SignatureWrapper(methodSignature);
 		if (wrapper.signature[wrapper.start] == Util.C_GENERIC_START) {
 			// <A::Ljava/lang/annotation/Annotation;>(Ljava/lang/Class<TA;>;)TA;
 			// ParameterPart = '<' ParameterSignature(s) '>'
@@ -1118,8 +1051,8 @@ private MethodBinding createMethod(IBinaryMethod method, IBinaryType binaryType,
 	if (declAnnotations != null) {
 		for (IBinaryAnnotation annotation : declAnnotations) {
 			char[] typeName = annotation.getTypeName();
-			if (isPreviewFeature(typeName)) {
-				result.tagBits |= TagBits.AnnotationPreviewFeature;
+			if (CharOperation.equals(typeName, ConstantPool.PREVIEW_FEATURE)) {
+				result.binaryPreviewAnnotation = annotation;
 				break;
 			}
 		}
@@ -1150,12 +1083,11 @@ private MethodBinding createMethod(IBinaryMethod method, IBinaryType binaryType,
 
 	if (argumentNames != null) result.parameterNames = argumentNames;
 
-	if (use15specifics)
-		result.tagBits |= method.getTagBits();
+	result.tagBits |= method.getTagBits();
 	result.typeVariables = typeVars;
 	// fixup the declaring element of all type variables
-	for (int i = 0, length = typeVars.length; i < length; i++)
-		this.environment.typeSystem.fixTypeVariableDeclaringElement(typeVars[i], result);
+	for (TypeVariableBinding typeVar : typeVars)
+		this.environment.typeSystem.fixTypeVariableDeclaringElement(typeVar, result);
 
 	return result;
 }
@@ -1163,8 +1095,7 @@ private MethodBinding createMethod(IBinaryMethod method, IBinaryType binaryType,
 protected ITypeAnnotationWalker provideSyntheticEEA(IBinaryMethod method, ITypeAnnotationWalker walker) {
 	switch (this.id) {
 		case TypeIds.T_JavaUtilObjects:
-			if (this.environment.globalOptions.complianceLevel >= ClassFileConstants.JDK1_8
-					&& CharOperation.equals(method.getSelector(), TypeConstants.REQUIRE_NON_NULL))
+			if (CharOperation.equals(method.getSelector(), TypeConstants.REQUIRE_NON_NULL))
 			{
 				String eeaSource = switch(method.getParameterCount()) {
 					case 1 -> "<TT;>(T0T;)T1T;"; //$NON-NLS-1$
@@ -1194,12 +1125,9 @@ private IBinaryMethod[] createMethods(IBinaryMethod[] iMethods, IBinaryType bina
 		int[] toSkip = null;
 		if (iMethods != null) {
 			total = initialTotal = iMethods.length;
-			boolean keepBridgeMethods = sourceLevel < ClassFileConstants.JDK1_5; // https://bugs.eclipse.org/bugs/show_bug.cgi?id=330347
 			for (int i = total; --i >= 0;) {
 				IBinaryMethod method = iMethods[i];
 				if ((method.getModifiers() & ClassFileConstants.AccSynthetic) != 0) {
-					if (keepBridgeMethods && (method.getModifiers() & ClassFileConstants.AccBridge) != 0)
-						continue; // want to see bridge methods as real methods
 					// discard synthetics methods
 					if (toSkip == null) toSkip = new int[iMethods.length];
 					toSkip[i] = -1;
@@ -1320,17 +1248,18 @@ public ReferenceBinding enclosingType() {  // should not delegate to prototype.
 }
 @Override
 public RecordComponentBinding[] components() {
+	if (!this.isRecord())
+		return NO_COMPONENTS;
 	if (!isPrototype()) {
-		return this.components = this.prototype.components;
+		return this.components = this.prototype.components();
 	}
-	if ((this.extendedTagBits & ExtendedTagBits.AreRecordComponentsComplete) != 0)
+	if ((this.tagBits & TagBits.HasUnresolvedComponents) == 0)
 		return this.components;
 
-	// Should we sort?
 	for (int i = this.components.length; --i >= 0;) {
 		resolveTypeFor(this.components[i]);
 	}
-	this.extendedTagBits |= ExtendedTagBits.AreRecordComponentsComplete;
+	this.tagBits &= ~TagBits.HasUnresolvedComponents;
 	return this.components;
 }
 // NOTE: the type of each field of a binary type is resolved when needed
@@ -1398,8 +1327,7 @@ private MethodBinding findMethod(char[] methodDescriptor, char[][][] missingType
 	int parameterLength = parameters.length;
 	MethodBinding[] methods2 = this.enclosingType.getMethods(selector, parameterLength);
 	// find matching method using parameters
-	loop: for (int i = 0, max = methods2.length; i < max; i++) {
-		MethodBinding currentMethod = methods2[i];
+	loop: for (MethodBinding currentMethod : methods2) {
 		TypeBinding[] parameters2 = currentMethod.parameters;
 		int currentMethodParameterLength = parameters2.length;
 		if (parameterLength == currentMethodParameterLength) {
@@ -1523,26 +1451,6 @@ public FieldBinding getField(char[] fieldName, boolean needResolve) {
 	}
 	FieldBinding field = ReferenceBinding.binarySearch(fieldName, this.fields);
 	return needResolve && field != null ? resolveTypeFor(field) : field;
-}
-
-@Override
-public RecordComponentBinding getRecordComponent(char[] name) {
-	if (this.components != null) {
-		for (RecordComponentBinding rcb : this.components) {
-			if (CharOperation.equals(name, rcb.name))
-				return rcb;
-		}
-	}
-	return null;
-}
-
-@Override
-public RecordComponentBinding getComponent(char[] componentName, boolean needResolve) {
-	if (!isPrototype())
-		return this.prototype.getComponent(componentName, needResolve);
-	// Note : components not sorted and hence not using binary search
-	RecordComponentBinding component = getRecordComponent(componentName);
-	return needResolve && component != null ? resolveTypeFor(component) : component;
 }
 
 /**
@@ -1855,6 +1763,19 @@ private ReferenceBinding[] maybeSortedMemberTypes() {
 	return this.memberTypes;
 }
 
+/**
+ * Returns the methods in the order they appear in the class file if available. In some case,
+ * for e.g., when annotation processing is enabled, the original order is preserved and available
+ * for clients. If the original order is not available, the regular sorted array is returned.
+ *
+ * @return the methods in the original order
+ */
+public MethodBinding[] methodsInOriginalOrder() {
+	if ((this.tagBits & TagBits.AreMethodsComplete) == 0) {
+		methods();
+	}
+	return this.methodsInOriginalOrder == null ? this.methods : this.methodsInOriginalOrder;
+}
 // NOTE: the return type, arg & exception types of each method of a binary type are resolved when needed
 @Override
 public MethodBinding[] methods() {
@@ -1869,8 +1790,12 @@ public MethodBinding[] methods() {
 	// lazily sort methods
 	if ((this.tagBits & TagBits.AreMethodsSorted) == 0) {
 		int length = this.methods.length;
-		if (length > 1)
+		if (length > 1) {
+			if (this.environment.globalOptions.processAnnotations) {
+				this.methodsInOriginalOrder = Arrays.copyOf(this.methods, this.methods.length);
+			}
 			ReferenceBinding.sortMethods(this.methods, 0, length);
+		}
 		this.tagBits |= TagBits.AreMethodsSorted;
 	}
 	for (int i = this.methods.length; --i >= 0;)
@@ -1891,17 +1816,14 @@ public TypeBinding prototype() {
 private boolean isPrototype() {
 	return this == this.prototype; //$IDENTITY-COMPARISON$
 }
-@Override
-public boolean isRecord() {
-	return (this.modifiers & ExtraCompilerModifiers.AccRecord) != 0;
-}
 
 @Override
 public MethodBinding getRecordComponentAccessor(char[] name) {
 	if (isRecord()) {
 		for (MethodBinding m : this.getMethods(name)) {
 			if (CharOperation.equals(m.selector, name)) {
-				return m;
+				if (m.parameters == null || m.parameters.length == 0)
+					return m;
 			}
 		}
 	}
@@ -1931,7 +1853,7 @@ private RecordComponentBinding resolveTypeFor(RecordComponentBinding component) 
 	component.modifiers &= ~ExtraCompilerModifiers.AccUnresolved;
 	return component;
 }
-private FieldBinding resolveTypeFor(FieldBinding field) {
+FieldBinding resolveTypeFor(FieldBinding field) {
 
 	if (!isPrototype())
 		return this.prototype.resolveTypeFor(field);
@@ -1954,33 +1876,39 @@ MethodBinding resolveTypesFor(MethodBinding method) {
 
 	if ((method.modifiers & ExtraCompilerModifiers.AccUnresolved) == 0)
 		return method;
+	boolean tolerateSave = this.environment.mayTolerateMissingType;
+	this.environment.mayTolerateMissingType = true; // tolerance only implemented for 1.8+
+	try {
 
-	if (!method.isConstructor()) {
-		TypeBinding resolvedType = resolveType(method.returnType, this.environment, true /* raw conversion */);
-		method.returnType = resolvedType;
-		if ((resolvedType.tagBits & TagBits.HasMissingType) != 0) {
-			method.tagBits |= TagBits.HasMissingType;
+		if (!method.isConstructor()) {
+			TypeBinding resolvedType = resolveType(method.returnType, this.environment, true /* raw conversion */);
+			method.returnType = resolvedType;
+			if ((resolvedType.tagBits & TagBits.HasMissingType) != 0) {
+				method.tagBits |= TagBits.HasMissingType;
+			}
 		}
-	}
-	for (int i = method.parameters.length; --i >= 0;) {
-		TypeBinding resolvedType = resolveType(method.parameters[i], this.environment, true /* raw conversion */);
-		method.parameters[i] = resolvedType;
-		if ((resolvedType.tagBits & TagBits.HasMissingType) != 0) {
-			method.tagBits |= TagBits.HasMissingType;
+		for (int i = method.parameters.length; --i >= 0;) {
+			TypeBinding resolvedType = resolveType(method.parameters[i], this.environment, true /* raw conversion */);
+			method.parameters[i] = resolvedType;
+			if ((resolvedType.tagBits & TagBits.HasMissingType) != 0) {
+				method.tagBits |= TagBits.HasMissingType;
+			}
 		}
-	}
-	for (int i = method.thrownExceptions.length; --i >= 0;) {
-		ReferenceBinding resolvedType = (ReferenceBinding) resolveType(method.thrownExceptions[i], this.environment, true /* raw conversion */);
-		method.thrownExceptions[i] = resolvedType;
-		if ((resolvedType.tagBits & TagBits.HasMissingType) != 0) {
-			method.tagBits |= TagBits.HasMissingType;
+		for (int i = method.thrownExceptions.length; --i >= 0;) {
+			ReferenceBinding resolvedType = (ReferenceBinding) resolveType(method.thrownExceptions[i], this.environment, true /* raw conversion */);
+			method.thrownExceptions[i] = resolvedType;
+			if ((resolvedType.tagBits & TagBits.HasMissingType) != 0) {
+				method.tagBits |= TagBits.HasMissingType;
+			}
 		}
+		for (int i = method.typeVariables.length; --i >= 0;) {
+			method.typeVariables[i].resolve();
+		}
+		method.modifiers &= ~ExtraCompilerModifiers.AccUnresolved;
+		return method;
+	} finally {
+		this.environment.mayTolerateMissingType = tolerateSave;
 	}
-	for (int i = method.typeVariables.length; --i >= 0;) {
-		method.typeVariables[i].resolve();
-	}
-	method.modifiers &= ~ExtraCompilerModifiers.AccUnresolved;
-	return method;
 }
 @Override
 AnnotationBinding[] retrieveAnnotations(Binding binding) {
@@ -2005,7 +1933,7 @@ public void tagAsHavingDefectiveContainerType() {
 }
 
 @Override
-SimpleLookupTable storedAnnotations(boolean forceInitialize, boolean forceStore) {
+Map<Binding, AnnotationHolder> storedAnnotations(boolean forceInitialize, boolean forceStore) {
 
 	if (!isPrototype())
 		return this.prototype.storedAnnotations(forceInitialize, forceStore);
@@ -2013,7 +1941,7 @@ SimpleLookupTable storedAnnotations(boolean forceInitialize, boolean forceStore)
 	if (forceInitialize && this.storedAnnotations == null) {
 		if (!this.environment.globalOptions.storeAnnotations && !forceStore)
 			return null; // not supported during this compile
-		this.storedAnnotations = new SimpleLookupTable(3);
+		this.storedAnnotations = new HashMap<>();
 	}
 	return this.storedAnnotations;
 }
@@ -2054,8 +1982,8 @@ private void scanFieldForNullAnnotation(IBinaryField field, VariableBinding fiel
 											? externalAnnotationWalker.getAnnotationsAtCursor(fieldBinding.type.id, false)
 											: field.getAnnotations();
 	if (annotations != null) {
-		for (int i = 0; i < annotations.length; i++) {
-			char[] annotationTypeName = annotations[i].getTypeName();
+		for (IBinaryAnnotation annotation : annotations) {
+			char[] annotationTypeName = annotation.getTypeName();
 			if (annotationTypeName[0] != Util.C_RESOLVED)
 				continue;
 			int typeBit = this.environment.getAnalysisAnnotationBit(signature2qualifiedTypeName(annotationTypeName));
@@ -2112,13 +2040,13 @@ private void scanMethodForNullAnnotation(IBinaryMethod method, MethodBinding met
 								: method.getAnnotations();
 	if (annotations != null) {
 		int methodDefaultNullness = NO_NULL_DEFAULT;
-		for (int i = 0; i < annotations.length; i++) {
-			char[] annotationTypeName = annotations[i].getTypeName();
+		for (IBinaryAnnotation annotation : annotations) {
+			char[] annotationTypeName = annotation.getTypeName();
 			if (annotationTypeName[0] != Util.C_RESOLVED)
 				continue;
 			int typeBit = this.environment.getAnalysisAnnotationBit(signature2qualifiedTypeName(annotationTypeName));
 			if (typeBit == TypeIds.BitNonNullByDefaultAnnotation) {
-				methodDefaultNullness |= getNonNullByDefaultValue(annotations[i], this.environment);
+				methodDefaultNullness |= getNonNullByDefaultValue(annotation, this.environment);
 			} else if (typeBit == TypeIds.BitNonNullAnnotation) {
 				methodBinding.tagBits |= TagBits.AnnotationNonNull;
 				if (this.environment.usesNullTypeAnnotations()) {
@@ -2154,8 +2082,8 @@ private void scanMethodForNullAnnotation(IBinaryMethod method, MethodBinding met
 															? parameterWalker.getAnnotationsAtCursor(parameters[j].id, false)
 															: method.getParameterAnnotations(j+startIndex, this.fileName);
 				if (paramAnnotations != null) {
-					for (int i = 0; i < paramAnnotations.length; i++) {
-						char[] annotationTypeName = paramAnnotations[i].getTypeName();
+					for (IBinaryAnnotation paramAnnotation : paramAnnotations) {
+						char[] annotationTypeName = paramAnnotation.getTypeName();
 						if (annotationTypeName[0] != Util.C_RESOLVED)
 							continue;
 						int typeBit = this.environment.getAnalysisAnnotationBit(signature2qualifiedTypeName(annotationTypeName));
@@ -2287,7 +2215,7 @@ static int getNonNullByDefaultValue(IBinaryAnnotation annotation, LookupEnvironm
 		if (annotationType == null) return 0;
 		if (annotationType.isUnresolvedType())
 			annotationType = ((UnresolvedReferenceBinding) annotationType).resolve(environment, false);
-		int nullness = evaluateTypeQualifierDefault(annotationType);
+		int nullness = evaluateTypeQualifierDefault(annotationType, environment.problemReporter);
 		if (nullness != 0)
 			return nullness;
 		MethodBinding[] annotationMethods = annotationType.methods();
@@ -2299,8 +2227,8 @@ static int getNonNullByDefaultValue(IBinaryAnnotation annotation, LookupEnvironm
 	} else if (elementValuePairs.length > 0) {
 		// evaluate the contained EnumConstantSignatures:
 		int nullness = 0;
-		for (int i = 0; i < elementValuePairs.length; i++)
-			nullness |= Annotation.nullLocationBitsFromAnnotationValue(elementValuePairs[i].getValue());
+		for (IBinaryElementValuePair elementValuePair : elementValuePairs)
+			nullness |= Annotation.nullLocationBitsFromAnnotationValue(elementValuePair.getValue());
 		return nullness;
 	} else {
 		// empty argument: cancel all defaults from enclosing scopes
@@ -2310,8 +2238,8 @@ static int getNonNullByDefaultValue(IBinaryAnnotation annotation, LookupEnvironm
 
 protected long scanForOwningAnnotation(IBinaryAnnotation[] annotations) {
 	if (annotations != null) {
-		for (int i = 0; i < annotations.length; i++) {
-			char[] annotationTypeName = annotations[i].getTypeName();
+		for (IBinaryAnnotation annotation : annotations) {
+			char[] annotationTypeName = annotation.getTypeName();
 			if (annotationTypeName[0] != Util.C_RESOLVED)
 				continue;
 			int typeBit = this.environment.getAnalysisAnnotationBit(signature2qualifiedTypeName(annotationTypeName));
@@ -2392,8 +2320,12 @@ private boolean scanMethodForOwningAnnotations(IBinaryMethod method, MethodBindi
 	return sawOwningParam;
 }
 
-public static int evaluateTypeQualifierDefault(ReferenceBinding annotationType) {
+public static int evaluateTypeQualifierDefault(ReferenceBinding annotationType, ProblemReporter reporter) {
 	for (AnnotationBinding annotationOnAnnotation : annotationType.getAnnotations()) {
+		if (annotationOnAnnotation == null) {
+			reporter.cyclicNonNullByDefault(annotationType);
+			continue;
+		}
 		if(CharOperation.equals(annotationOnAnnotation.getAnnotationType().compoundName[annotationOnAnnotation.type.compoundName.length-1], TYPE_QUALIFIER_DEFAULT)) {
 			ElementValuePair[] pairs2 = annotationOnAnnotation.getElementValuePairs();
 			if(pairs2 != null) {
@@ -2480,7 +2412,7 @@ public ReferenceBinding superclass() {
 	}
 	this.typeBits |= (this.superclass.typeBits & TypeIds.InheritableBits);
 	if ((this.typeBits & (TypeIds.BitAutoCloseable|TypeIds.BitCloseable)) != 0) // avoid the side-effects of hasTypeBit()!
-		this.typeBits |= applyCloseableClassWhitelists(this.environment.globalOptions);
+		this.typeBits |= applyCloseableWhitelists(this.environment.globalOptions);
 	detectCircularHierarchy();
 	return this.superclass;
 }
@@ -2569,7 +2501,7 @@ public ReferenceBinding[] superInterfaces() {
 		}
 		this.typeBits |= (this.superInterfaces[i].typeBits & TypeIds.InheritableBits);
 		if ((this.typeBits & (TypeIds.BitAutoCloseable|TypeIds.BitCloseable)) != 0) // avoid the side-effects of hasTypeBit()!
-			this.typeBits |= applyCloseableInterfaceWhitelists(this.environment.globalOptions);
+			this.typeBits |= applyCloseableWhitelists(this.environment.globalOptions);
 	}
 	this.tagBits &= ~TagBits.HasUnresolvedSuperinterfaces;
 	return this.superInterfaces;
@@ -2578,13 +2510,12 @@ public ReferenceBinding[] superInterfaces() {
 public ReferenceBinding[] permittedTypes() {
 
 	if (!isPrototype()) {
-		return this.permittedSubtypes = this.prototype.permittedTypes();
+		return this.permittedTypes = this.prototype.permittedTypes();
 	}
-	for (int i = this.permittedSubtypes.length; --i >= 0;)
-		this.permittedSubtypes[i] = (ReferenceBinding) resolveType(this.permittedSubtypes[i], this.environment, false);
+	for (int i = this.permittedTypes.length; --i >= 0;)
+		this.permittedTypes[i] = (ReferenceBinding) resolveType(this.permittedTypes[i], this.environment, false, true); // re-resolution seems harmless; while permitted classes/interfaces cannot be parameterized with type arguments, they are not raw either
 
-	// Note: unlike for superinterfaces() hierarchy check not required here since these are subtypes
-	return this.permittedSubtypes;
+	return this.permittedTypes;
 }
 @Override
 public TypeVariableBinding[] typeVariables() {
@@ -2654,17 +2585,17 @@ public String toString() {
 		buffer.append("NULL SUPERINTERFACES"); //$NON-NLS-1$
 	}
 
-	if (this.permittedSubtypes != null) {
-		if (this.permittedSubtypes != Binding.NO_PERMITTEDTYPES) {
+	if (this.permittedTypes != null) {
+		if (this.permittedTypes != Binding.NO_PERMITTED_TYPES) {
 			buffer.append("\n\tpermits : "); //$NON-NLS-1$
-			for (int i = 0, length = this.permittedSubtypes.length; i < length; i++) {
-				if (i  > 0)
+			for (int i = 0, length = this.permittedTypes.length; i < length; i++) {
+				if (i > 0)
 					buffer.append(", "); //$NON-NLS-1$
-				buffer.append((this.permittedSubtypes[i] != null) ? this.permittedSubtypes[i].debugName() : "NULL TYPE"); //$NON-NLS-1$
+				buffer.append((this.permittedTypes[i] != null) ? this.permittedTypes[i].debugName() : "NULL TYPE"); //$NON-NLS-1$
 			}
 		}
 	} else {
-		buffer.append("NULL PERMITTEDSUBTYPES"); //$NON-NLS-1$
+		buffer.append("NULL PERMITTED SUBTYPES"); //$NON-NLS-1$
 	}
 
 	if (this.enclosingType != null) {
@@ -2675,8 +2606,8 @@ public String toString() {
 	if (this.fields != null) {
 		if (this.fields != Binding.NO_FIELDS) {
 			buffer.append("\n/*   fields   */"); //$NON-NLS-1$
-			for (int i = 0, length = this.fields.length; i < length; i++)
-				buffer.append((this.fields[i] != null) ? "\n" + this.fields[i].toString() : "\nNULL FIELD"); //$NON-NLS-1$ //$NON-NLS-2$
+			for (FieldBinding field : this.fields)
+				buffer.append((field != null) ? "\n" + field.toString() : "\nNULL FIELD"); //$NON-NLS-1$ //$NON-NLS-2$
 		}
 	} else {
 		buffer.append("NULL FIELDS"); //$NON-NLS-1$
@@ -2685,8 +2616,8 @@ public String toString() {
 	if (this.methods != null) {
 		if (this.methods != Binding.NO_METHODS) {
 			buffer.append("\n/*   methods   */"); //$NON-NLS-1$
-			for (int i = 0, length = this.methods.length; i < length; i++)
-				buffer.append((this.methods[i] != null) ? "\n" + this.methods[i].toString() : "\nNULL METHOD"); //$NON-NLS-1$ //$NON-NLS-2$
+			for (MethodBinding method : this.methods)
+				buffer.append((method != null) ? "\n" + method.toString() : "\nNULL METHOD"); //$NON-NLS-1$ //$NON-NLS-2$
 		}
 	} else {
 		buffer.append("NULL METHODS"); //$NON-NLS-1$
@@ -2695,8 +2626,8 @@ public String toString() {
 	if (this.memberTypes != null) {
 		if (this.memberTypes != Binding.NO_MEMBER_TYPES) {
 			buffer.append("\n/*   members   */"); //$NON-NLS-1$
-			for (int i = 0, length = this.memberTypes.length; i < length; i++)
-				buffer.append((this.memberTypes[i] != null) ? "\n" + this.memberTypes[i].toString() : "\nNULL TYPE"); //$NON-NLS-1$ //$NON-NLS-2$
+			for (ReferenceBinding memberType : this.memberTypes)
+				buffer.append((memberType != null) ? "\n" + memberType.toString() : "\nNULL TYPE"); //$NON-NLS-1$ //$NON-NLS-2$
 		}
 	} else {
 		buffer.append("NULL MEMBER TYPES"); //$NON-NLS-1$
@@ -2736,14 +2667,6 @@ public FieldBinding[] unResolvedFields() {
 
 	return this.fields;
 }
-
-@Override
-public RecordComponentBinding[] unResolvedComponents() {
-	if (!isPrototype())
-		return this.prototype.unResolvedComponents();
-	return this.components;
-}
-
 
 @Override
 public ModuleBinding module() {

@@ -20,11 +20,15 @@
 package org.eclipse.jdt.internal.compiler.ast;
 
 import org.eclipse.jdt.internal.compiler.ASTVisitor;
-import org.eclipse.jdt.internal.compiler.impl.*;
-import org.eclipse.jdt.internal.compiler.classfmt.ClassFileConstants;
-import org.eclipse.jdt.internal.compiler.codegen.*;
-import org.eclipse.jdt.internal.compiler.flow.*;
-import org.eclipse.jdt.internal.compiler.lookup.*;
+import org.eclipse.jdt.internal.compiler.codegen.BranchLabel;
+import org.eclipse.jdt.internal.compiler.codegen.CodeStream;
+import org.eclipse.jdt.internal.compiler.flow.FlowContext;
+import org.eclipse.jdt.internal.compiler.flow.FlowInfo;
+import org.eclipse.jdt.internal.compiler.flow.LoopingFlowContext;
+import org.eclipse.jdt.internal.compiler.impl.Constant;
+import org.eclipse.jdt.internal.compiler.lookup.BlockScope;
+import org.eclipse.jdt.internal.compiler.lookup.LocalVariableBinding;
+import org.eclipse.jdt.internal.compiler.lookup.TypeBinding;
 
 public class WhileStatement extends Statement {
 
@@ -78,8 +82,7 @@ public class WhileStatement extends Statement {
 		LoopingFlowContext loopingContext;
 		FlowInfo actionInfo;
 		FlowInfo exitBranch;
-		if (this.action == null
-			|| (this.action.isEmptyBlock() && currentScope.compilerOptions().complianceLevel <= ClassFileConstants.JDK1_3)) {
+		if (this.action == null) {
 			condLoopContext.complainOnDeferredFinalChecks(currentScope,
 					condInfo);
 			condLoopContext.complainOnDeferredNullChecks(currentScope,
@@ -192,9 +195,6 @@ public class WhileStatement extends Statement {
 		if ((this.bits & IsReachable) == 0) {
 			return;
 		}
-		if (containsPatternVariable()) {
-			this.condition.addPatternVariables(currentScope, codeStream);
-		}
 		int pc = codeStream.position;
 		Constant cst = this.condition.optimizedBooleanConstant();
 		boolean isConditionOptimizedFalse = cst != Constant.NotAConstant && cst.booleanValue() == false;
@@ -210,9 +210,13 @@ public class WhileStatement extends Statement {
 		}
 
 		this.breakLabel.initialize(codeStream);
-
+		boolean conditionInjectsBindings = this.condition.bindingsWhenTrue().length > 0;
 		// generate condition
-		if (this.continueLabel == null) {
+		if (this.continueLabel == null || conditionInjectsBindings) {
+			if (this.continueLabel != null) {
+				this.continueLabel.initialize(codeStream);
+				this.continueLabel.place();
+			}
 			// no need to reverse condition
 			if (this.condition.constant == Constant.NotAConstant) {
 				this.condition.generateOptimizedBoolean(
@@ -236,13 +240,15 @@ public class WhileStatement extends Statement {
 		// generate the action
 		BranchLabel actionLabel = new BranchLabel(codeStream);
 		if (this.action != null) {
-			actionLabel.tagBits |= BranchLabel.USED;
 			// Required to fix 1PR0XVS: LFRE:WINNT - Compiler: variable table for method appears incorrect
 			if (this.condIfTrueInitStateIndex != -1) {
 				// insert all locals initialized inside the condition into the action generated prior to the condition
 				codeStream.addDefinitelyAssignedVariables(
 					currentScope,
 					this.condIfTrueInitStateIndex);
+				codeStream.removeNotDefinitelyAssignedVariables(
+						currentScope,
+						this.condIfTrueInitStateIndex);
 			}
 			actionLabel.place();
 			this.action.generateCode(currentScope, codeStream);
@@ -254,14 +260,19 @@ public class WhileStatement extends Statement {
 			actionLabel.place();
 		}
 		// output condition and branch back to the beginning of the repeated action
-		if (this.continueLabel != null) {
-			this.continueLabel.place();
-			this.condition.generateOptimizedBoolean(
-				currentScope,
-				codeStream,
-				actionLabel,
-				null,
-				true);
+		if (this.continueLabel != null || conditionInjectsBindings) {
+			if (conditionInjectsBindings) {
+				if (this.continueLabel != null)
+					codeStream.goto_(this.continueLabel);
+			} else {
+				this.continueLabel.place();
+				this.condition.generateOptimizedBoolean(
+					currentScope,
+					codeStream,
+					actionLabel,
+					null,
+					true);
+			}
 		}
 
 		// May loose some local variable initializations : affecting the local variable attributes
@@ -281,11 +292,6 @@ public class WhileStatement extends Statement {
 		if (this.action != null) {
 			this.action.resolveWithBindings(this.condition.bindingsWhenTrue(), scope);
 		}
-	}
-
-	@Override
-	public boolean containsPatternVariable() {
-		return this.condition.containsPatternVariable();
 	}
 
 	@Override
@@ -315,8 +321,7 @@ public class WhileStatement extends Statement {
 
 	@Override
 	public LocalVariableBinding[] bindingsWhenComplete() {
-		return this.condition.containsPatternVariable() && this.action != null && !this.action.breaksOut(null) ?
-								this.condition.bindingsWhenFalse() : NO_VARIABLES;
+		return this.action != null && !this.action.breaksOut(null) ? this.condition.bindingsWhenFalse() : NO_VARIABLES;
 	}
 
 	@Override
@@ -330,22 +335,6 @@ public class WhileStatement extends Statement {
 
 	@Override
 	public boolean completesByContinue() {
-		return this.action.continuesAtOuterLabel();
-	}
-
-	@Override
-	public boolean canCompleteNormally() {
-		Constant cst = this.condition.constant;
-		boolean isConditionTrue = cst == null || cst != Constant.NotAConstant && cst.booleanValue() == true;
-		cst = this.condition.optimizedBooleanConstant();
-		boolean isConditionOptimizedTrue = cst == null ? true : cst != Constant.NotAConstant && cst.booleanValue() == true;
-		if (!(isConditionTrue || isConditionOptimizedTrue))
-			return true;
-		return this.action != null && this.action.breaksOut(null);
-	}
-
-	@Override
-	public boolean continueCompletes() {
 		return this.action.continuesAtOuterLabel();
 	}
 }

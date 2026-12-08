@@ -1,5 +1,5 @@
 /*******************************************************************************
- * Copyright (c) 2000, 2023 IBM Corporation and others.
+ * Copyright (c) 2000, 2025 IBM Corporation and others.
  *
  * This program and the accompanying materials
  * are made available under the terms of the Eclipse Public License 2.0
@@ -38,12 +38,14 @@
  *******************************************************************************/
 package org.eclipse.jdt.internal.compiler.lookup;
 
+import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
-
 import org.eclipse.jdt.core.compiler.CharOperation;
 import org.eclipse.jdt.internal.compiler.ast.Wildcard;
 import org.eclipse.jdt.internal.compiler.impl.CompilerOptions;
+import org.eclipse.jdt.internal.compiler.tool.EclipseCompiler;
+import org.eclipse.jdt.internal.compiler.util.Util;
 
 /*
  * Not all fields defined by this type (& its subclasses) are initialized when it is created.
@@ -58,8 +60,6 @@ import org.eclipse.jdt.internal.compiler.impl.CompilerOptions;
 abstract public class TypeBinding extends Binding {
 
 	public int id = TypeIds.NoId;
-	public long tagBits = 0; // See values in the interface TagBits below
-	public int extendedTagBits = 0; // See values in the interface ExtendedTagBits
 
 	protected AnnotationBinding [] typeAnnotations = Binding.NO_ANNOTATIONS;
 
@@ -101,6 +101,8 @@ abstract public class TypeBinding extends Binding {
 
 	public final static VoidTypeBinding VOID = new VoidTypeBinding();
 
+	public final static TypeBinding [] NUMERIC_TYPES = // // Order sensitive to determine the type in numeric promotion
+			new TypeBinding [] {TypeBinding.DOUBLE, TypeBinding.FLOAT, TypeBinding.LONG, TypeBinding.INT, TypeBinding.SHORT, TypeBinding.BYTE, TypeBinding.CHAR };
 
 public TypeBinding() {
 	super();
@@ -166,7 +168,8 @@ public static final TypeBinding wellKnownBaseType(int id) {
 }
 
 public ReferenceBinding actualType() {
-	return null; // overridden in ParameterizedTypeBinding & WildcardBinding
+	assert false : "Invocation on non-ReferenceBinding not expected"; //$NON-NLS-1$
+	return null; // overridden in ReferenceBinding, ParameterizedTypeBinding & WildcardBinding
 }
 
 TypeBinding [] additionalBounds() {
@@ -181,9 +184,13 @@ public String annotatedDebugName() {
 		buffer.append('.');
 	}
 	AnnotationBinding [] annotations = getTypeAnnotations();
-	for (int i = 0, length = annotations == null ? 0 : annotations.length; i < length; i++) {
-		buffer.append(annotations[i]);
-		buffer.append(' ');
+	if (annotations == Binding.AWAITED_ANNOTATIONS) {
+		buffer.append("@<Awaited ...> "); //$NON-NLS-1$
+	} else {
+		for (int i = 0, length = annotations == null ? 0 : annotations.length; i < length; i++) {
+			buffer.append(annotations[i]);
+			buffer.append(' ');
+		}
 	}
 	buffer.append(sourceName());
 	return buffer.toString();
@@ -241,21 +248,6 @@ public List<TypeBinding> collectMissingTypes(List<TypeBinding> missingTypes) {
 	return missingTypes;
 }
 
-/**
- * Collect the substitutes into a map for certain type variables inside the receiver type
- * e.g.<pre>{@code
- * Collection<T>.findSubstitute(T, Collection<List<X>>):   T --> List<X>
- *
- * Constraints:
- *   A << F   corresponds to:   F.collectSubstitutes(..., A, ..., CONSTRAINT_EXTENDS (1))
- *   A = F    corresponds to:   F.collectSubstitutes(..., A, ..., CONSTRAINT_EQUAL (0))
- *   A >> F   corresponds to:   F.collectSubstitutes(..., A, ..., CONSTRAINT_SUPER (2))
- * }</pre>
- */
-public void collectSubstitutes(Scope scope, TypeBinding actualType, InferenceContext inferenceContext, int constraint) {
-	// no substitute by default
-}
-
 /** Virtual copy constructor: a copy is made of the receiver's entire instance state and then suitably
     parameterized by the arguments to the clone operation as seen fit by each type. Parameters may not
     make sense for every type in the hierarchy, in which case they are silently ignored. A type may
@@ -287,6 +279,10 @@ public int depth() {
 	return 0;
 }
 
+public int typeArgumentDepth() {
+	return 1;
+}
+
 /* Answer the receiver's enclosing method ... null if the receiver is not a local type.
  */
 public MethodBinding enclosingMethod() {
@@ -304,20 +300,40 @@ public TypeBinding erasure() {
 	return this;
 }
 
+public int enumConstantCount() {
+	throw EclipseCompiler.UNSUPPORTED_OPERATION;
+}
+
+public FieldBinding[] fields() {
+	return Binding.NO_FIELDS;
+}
+
 /**
  * Perform an upwards type projection as per JLS 4.10.5
  * @param scope Relevant scope for evaluating type projection
- * @param mentionedTypeVariables Filter for mentioned type variabled
- * @return Upwards type projection of 'this', or null if downwards projection is undefined
+ * @param mentionedTypeVariables Filter for mentioned type variables
+ * @return Upwards type projection of 'this', or null if upwards projection is undefined
 */
 public TypeBinding upwardsProjection(Scope scope, TypeBinding[] mentionedTypeVariables) {
+	return this;
+}
+/**
+ * Perform an upwards type projection as per JLS 4.10.5
+ * @param scope Relevant scope for evaluating type projection
+ * @return Upwards type projection of 'this', or null if upwards projection is undefined
+*/
+public TypeBinding upwardsProjection(Scope scope) {
+	TypeBinding[] mentionedTypeVariables= syntheticTypeVariablesMentioned();
+	if (mentionedTypeVariables != null && mentionedTypeVariables.length > 0) {
+		return upwardsProjection(scope, mentionedTypeVariables);
+	}
 	return this;
 }
 
 /**
  * Perform a downwards type projection as per JLS 4.10.5
  * @param scope Relevant scope for evaluating type projection
- * @param mentionedTypeVariables Filter for mentioned type variabled
+ * @param mentionedTypeVariables Filter for mentioned type variables
  * @return Downwards type projection of 'this', or null if downwards projection is undefined
 */
 public TypeBinding downwardsProjection(Scope scope, TypeBinding[] mentionedTypeVariables) {
@@ -498,14 +514,28 @@ public TypeBinding findSuperTypeOriginatingFrom(TypeBinding otherType) {
 		case Binding.INTERSECTION_TYPE18:
 			IntersectionTypeBinding18 itb18 = (IntersectionTypeBinding18) this;
 			ReferenceBinding[] intersectingTypes = itb18.getIntersectingTypes();
-			for (int i = 0, length = intersectingTypes.length; i < length; i++) {
-				TypeBinding superType = intersectingTypes[i].findSuperTypeOriginatingFrom(otherType);
+			for (ReferenceBinding intersectingType : intersectingTypes) {
+				TypeBinding superType = intersectingType.findSuperTypeOriginatingFrom(otherType);
 				if (superType != null)
 					return superType;
 			}
 			break;
 	}
 	return null;
+}
+
+public TypeVariableBinding[] syntheticTypeVariablesMentioned() {
+	final Set<TypeVariableBinding> mentioned = new HashSet<>();
+	TypeBindingVisitor.visit(new TypeBindingVisitor() {
+		@Override
+		public boolean visit(TypeVariableBinding typeVariable) {
+			if (typeVariable.isCapture())
+				mentioned.add(typeVariable);
+			return super.visit(typeVariable);
+		}
+	}, this);
+	if (mentioned.isEmpty()) return NO_TYPE_VARIABLES;
+	return mentioned.toArray(new TypeVariableBinding[mentioned.size()]);
 }
 
 /**
@@ -548,8 +578,7 @@ public TypeBinding getErasureCompatibleType(TypeBinding declaringClass) {
 			if (variable.superclass != null && variable.superclass.findSuperTypeOriginatingFrom(declaringClass) != null) {
 				return variable.superclass.getErasureCompatibleType(declaringClass);
 			}
-			for (int i = 0, otherLength = variable.superInterfaces.length; i < otherLength; i++) {
-				ReferenceBinding superInterface = variable.superInterfaces[i];
+			for (ReferenceBinding superInterface : variable.superInterfaces) {
 				if (superInterface.findSuperTypeOriginatingFrom(declaringClass) != null) {
 					return superInterface.getErasureCompatibleType(declaringClass);
 				}
@@ -563,8 +592,7 @@ public TypeBinding getErasureCompatibleType(TypeBinding declaringClass) {
 			if (intersection.superclass != null && intersection.superclass.findSuperTypeOriginatingFrom(declaringClass) != null) {
 				return intersection.superclass.getErasureCompatibleType(declaringClass);
 			}
-			for (int i = 0, otherLength = intersection.superInterfaces.length; i < otherLength; i++) {
-				ReferenceBinding superInterface = intersection.superInterfaces[i];
+			for (ReferenceBinding superInterface : intersection.superInterfaces) {
 				if (superInterface.findSuperTypeOriginatingFrom(declaringClass) != null) {
 					return superInterface.getErasureCompatibleType(declaringClass);
 				}
@@ -655,6 +683,20 @@ public boolean isBoxedPrimitiveType() {
 	}
 }
 
+public TypeBinding unboxedType() {
+	return switch (this.id) {
+		case TypeIds.T_JavaLangBoolean -> TypeBinding.BOOLEAN;
+		case TypeIds.T_JavaLangByte -> TypeBinding.BYTE;
+		case TypeIds.T_JavaLangCharacter -> TypeBinding.CHAR;
+		case TypeIds.T_JavaLangShort -> TypeBinding.SHORT;
+		case TypeIds.T_JavaLangDouble -> TypeBinding.DOUBLE;
+		case TypeIds.T_JavaLangFloat -> TypeBinding.FLOAT;
+		case TypeIds.T_JavaLangInteger -> TypeBinding.INT;
+		case TypeIds.T_JavaLangLong -> TypeBinding.LONG;
+		default -> this;
+	};
+}
+
 /**
  *  Returns true if parameterized type AND not of the form {@code List<?>}
  */
@@ -675,6 +717,11 @@ public boolean isClass() {
 
 public boolean isRecord() {
 	return false;
+}
+
+public boolean isRecordWithComponents() { // do records without components make sense ??!
+	RecordComponentBinding [] components;
+	return isRecord() && (components = components()) != null && components.length > 0;
 }
 
 /* Answer true if the receiver type can be assigned to the argument type (right)
@@ -1334,8 +1381,8 @@ public boolean isTypeArgumentContainedBy(TypeBinding otherType) {
 				case Wildcard.EXTENDS:
 					if (otherBound instanceof IntersectionTypeBinding18) {
 						TypeBinding [] intersectingTypes = ((IntersectionTypeBinding18) otherBound).intersectingTypes;
-						for (int i = 0, length = intersectingTypes.length; i < length; i++)
-							if (TypeBinding.equalsEquals(intersectingTypes[i], this))
+						for (TypeBinding intersectingType : intersectingTypes)
+							if (TypeBinding.equalsEquals(intersectingType, this))
 								return true;
 					}
 					if (TypeBinding.equalsEquals(otherBound, this))
@@ -1345,15 +1392,15 @@ public boolean isTypeArgumentContainedBy(TypeBinding otherType) {
 					TypeBinding match = upperBound.findSuperTypeOriginatingFrom(otherBound);
 					if (match != null && (match = match.leafComponentType()).isRawType()) {
 						return TypeBinding.equalsEquals(match, otherBound.leafComponentType()); // forbide: Collection <=  ? extends Collection<?>
-																												// forbide: Collection[] <=  ? extends Collection<?>[]
+																								// forbide: Collection[] <=  ? extends Collection<?>[]
 					}
 					return upperBound.isCompatibleWith(otherBound);
 
 				case Wildcard.SUPER:
 					if (otherBound instanceof IntersectionTypeBinding18) {
 						TypeBinding [] intersectingTypes = ((IntersectionTypeBinding18) otherBound).intersectingTypes;
-						for (int i = 0, length = intersectingTypes.length; i < length; i++)
-							if (TypeBinding.equalsEquals(intersectingTypes[i], this))
+						for (TypeBinding intersectingType : intersectingTypes)
+							if (TypeBinding.equalsEquals(intersectingType, this))
 								return true;
 					}
 					if (TypeBinding.equalsEquals(otherBound, this))
@@ -1500,7 +1547,7 @@ public boolean needsUncheckedConversion(TypeBinding targetType) {
 	if (TypeBinding.equalsEquals(this, targetType))
 		return false;
 	targetType = targetType.leafComponentType();
-	if (!(targetType instanceof ReferenceBinding))
+	if (!(targetType instanceof ParameterizedTypeBinding))
 		return false;
 
 	TypeBinding currentType = leafComponentType();
@@ -1567,6 +1614,10 @@ public boolean hasValueBasedTypeAnnotation() {
 	return (this.extendedTagBits & ExtendedTagBits.AnnotationValueBased) != 0;
 }
 
+public boolean hasEnclosingInstanceContext() {
+	return false;
+}
+
 /**
  * Answer the qualified name of the receiver's package separated by periods
  * or an empty string if its the default package.
@@ -1598,12 +1649,11 @@ final public AnnotationBinding[] getTypeAnnotations() {
 
 public void setTypeAnnotations(AnnotationBinding[] annotations, boolean evalNullAnnotations) {
 	this.tagBits |= TagBits.HasTypeAnnotations;
-	if (annotations == null || annotations.length == 0)
+	if (annotations == null || (annotations.length == 0 && Util.effectivelyEqual(annotations, this.typeAnnotations)))
 		return;
 	this.typeAnnotations = annotations;
 	if (evalNullAnnotations) {
-		for (int i = 0, length = annotations.length; i < length; i++) {
-			AnnotationBinding annotation = annotations[i];
+		for (AnnotationBinding annotation : annotations) {
 			if (annotation != null) {
 				if (annotation.type.hasNullBit(TypeIds.BitNullableAnnotation))
 					this.tagBits |= TagBits.AnnotationNullable | TagBits.HasNullTypeAnnotation;
@@ -1630,11 +1680,6 @@ public char[] signature() {
 }
 
 public abstract char[] sourceName();
-
-public void swapUnresolved(UnresolvedReferenceBinding unresolvedType,
-		ReferenceBinding resolvedType, LookupEnvironment environment) {
-	// subclasses must override if they wrap another type binding
-}
 
 TypeBinding [] typeArguments () {
 	return null;
@@ -1681,6 +1726,10 @@ public static boolean notEquals(TypeBinding that, TypeBinding other) {
 		return true;
 	if (that.id != TypeIds.NoId && that.id == other.id)
 		return false;
+	if (that instanceof LocalTypeBinding && other instanceof LocalTypeBinding) {
+		// while a lambda is being resolved, consider a local type as equal to its variant from another lambda copy
+		return ((LocalTypeBinding) that).sourceStart != ((LocalTypeBinding) other).sourceStart;
+	}
 	return true;
 }
 /** Return the primordial type from which the receiver was cloned. Not all types track a prototype, only {@link SourceTypeBinding},
@@ -1734,7 +1783,7 @@ public ReferenceBinding superclass() {
 }
 
 public ReferenceBinding[] permittedTypes() {
-	return Binding.NO_PERMITTEDTYPES;
+	return Binding.NO_PERMITTED_TYPES;
 }
 
 public ReferenceBinding[] superInterfaces() {
@@ -1782,4 +1831,7 @@ public boolean isNonDenotable() {
 	return false;
 }
 
+public boolean isSealed() {
+	return false;
+}
 }

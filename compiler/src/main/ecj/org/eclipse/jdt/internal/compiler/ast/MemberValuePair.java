@@ -1,5 +1,5 @@
 /*******************************************************************************
- * Copyright (c) 2000, 2017 IBM Corporation and others.
+ * Copyright (c) 2000, 2025 IBM Corporation and others.
  *
  * This program and the accompanying materials
  * are made available under the terms of the Eclipse Public License 2.0
@@ -64,6 +64,9 @@ public class MemberValuePair extends ASTNode {
 		if (this.compilerElementPair != null) {
 			return;
 		}
+
+		if (this.binding != null && isMethodUseDeprecated(this.binding, scope, false, null))
+			scope.problemReporter().deprecatedMethod(this.binding, this);
 
 		if (this.value == null) {
 			this.compilerElementPair = new ElementValuePair(this.name, this.value, this.binding);
@@ -144,11 +147,10 @@ public class MemberValuePair extends ASTNode {
 						ArrayInitializer initializer = (ArrayInitializer) this.value;
 						final Expression[] expressions = initializer.expressions;
 						if (expressions != null) {
-							for (int i =0, max = expressions.length; i < max; i++) {
-								Expression expression = expressions[i];
+							for (Expression expression : expressions) {
 								if (expression.resolvedType == null) continue; // fault-tolerance
 								if (expression.constant == Constant.NotAConstant) {
-									scope.problemReporter().annotationValueMustBeConstant(this.binding.declaringClass, this.name, expressions[i], false);
+									scope.problemReporter().annotationValueMustBeConstant(this.binding.declaringClass, this.name, expression, false);
 								}
 							}
 						}
@@ -165,8 +167,7 @@ public class MemberValuePair extends ASTNode {
 						ArrayInitializer initializer = (ArrayInitializer) this.value;
 						final Expression[] expressions = initializer.expressions;
 						if (expressions != null) {
-							for (int i =0, max = expressions.length; i < max; i++) {
-								Expression currentExpression = expressions[i];
+							for (Expression currentExpression : expressions) {
 								if (!(currentExpression instanceof ClassLiteralAccess)) {
 									scope.problemReporter().annotationValueMustBeClassLiteral(this.binding.declaringClass, this.name, currentExpression);
 								}
@@ -184,8 +185,7 @@ public class MemberValuePair extends ASTNode {
 					ArrayInitializer initializer = (ArrayInitializer) this.value;
 					final Expression[] expressions = initializer.expressions;
 					if (expressions != null) {
-						for (int i =0, max = expressions.length; i < max; i++) {
-							Expression currentExpression = expressions[i];
+						for (Expression currentExpression : expressions) {
 							if (currentExpression instanceof NullLiteral) {
 								scope.problemReporter().annotationValueMustBeConstant(this.binding.declaringClass, this.name, currentExpression, true);
 							} else if (currentExpression instanceof NameReference) {
@@ -225,8 +225,7 @@ public class MemberValuePair extends ASTNode {
 					ArrayInitializer initializer = (ArrayInitializer) this.value;
 					final Expression[] expressions = initializer.expressions;
 					if (expressions != null) {
-						for (int i =0, max = expressions.length; i < max; i++) {
-							Expression currentExpression = expressions[i];
+						for (Expression currentExpression : expressions) {
 							if (currentExpression instanceof NullLiteral || !(currentExpression instanceof Annotation)) {
 								scope.problemReporter().annotationValueMustBeAnnotation(this.binding.declaringClass, this.name, currentExpression, leafType);
 							}

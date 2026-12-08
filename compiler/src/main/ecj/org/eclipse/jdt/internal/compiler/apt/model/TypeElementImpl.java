@@ -19,37 +19,16 @@ import java.util.Comparator;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Set;
-
 import javax.lang.model.SourceVersion;
-import javax.lang.model.element.Element;
-import javax.lang.model.element.ElementKind;
-import javax.lang.model.element.ElementVisitor;
-import javax.lang.model.element.ExecutableElement;
-import javax.lang.model.element.Modifier;
-import javax.lang.model.element.Name;
-import javax.lang.model.element.NestingKind;
-import javax.lang.model.element.PackageElement;
-import javax.lang.model.element.RecordComponentElement;
-import javax.lang.model.element.TypeElement;
-import javax.lang.model.element.TypeParameterElement;
-import javax.lang.model.element.VariableElement;
+import javax.lang.model.element.*;
 import javax.lang.model.type.TypeKind;
 import javax.lang.model.type.TypeMirror;
-
 import org.eclipse.jdt.core.compiler.CharOperation;
 import org.eclipse.jdt.internal.compiler.apt.dispatch.BaseProcessingEnvImpl;
 import org.eclipse.jdt.internal.compiler.ast.FieldDeclaration;
 import org.eclipse.jdt.internal.compiler.ast.TypeDeclaration;
 import org.eclipse.jdt.internal.compiler.classfmt.ClassFileConstants;
-import org.eclipse.jdt.internal.compiler.lookup.AnnotationBinding;
-import org.eclipse.jdt.internal.compiler.lookup.Binding;
-import org.eclipse.jdt.internal.compiler.lookup.FieldBinding;
-import org.eclipse.jdt.internal.compiler.lookup.MethodBinding;
-import org.eclipse.jdt.internal.compiler.lookup.RecordComponentBinding;
-import org.eclipse.jdt.internal.compiler.lookup.ReferenceBinding;
-import org.eclipse.jdt.internal.compiler.lookup.SourceTypeBinding;
-import org.eclipse.jdt.internal.compiler.lookup.TypeBinding;
-import org.eclipse.jdt.internal.compiler.lookup.TypeVariableBinding;
+import org.eclipse.jdt.internal.compiler.lookup.*;
 
 public class TypeElementImpl extends ElementImpl implements TypeElement {
 
@@ -150,8 +129,9 @@ public class TypeElementImpl extends ElementImpl implements TypeElement {
 	@Override
 	public List<? extends Element> getEnclosedElements() {
 		ReferenceBinding binding = (ReferenceBinding)this._binding;
-		List<Element> enclosed = new ArrayList<>(binding.fieldCount() + binding.methods().length + binding.memberTypes().length);
-		for (MethodBinding method : binding.methods()) {
+		MethodBinding[] methods = (binding instanceof BinaryTypeBinding btb) ? btb.methodsInOriginalOrder() : binding.methods();
+		List<Element> enclosed = new ArrayList<>(binding.fieldCount() + methods.length + binding.memberTypes().length);
+		for (MethodBinding method : methods) {
 			ExecutableElement executable = new ExecutableElementImpl(this._env, method);
 			enclosed.add(executable);
 		}
@@ -173,7 +153,9 @@ public class TypeElementImpl extends ElementImpl implements TypeElement {
 			TypeElement type = new TypeElementImpl(this._env, memberType, null);
 			enclosed.add(type);
 		}
-		Collections.sort(enclosed, new SourceLocationComparator());
+		// SourceLocationComparator is of no use for binaries; so skip it.
+		if (!binding.isBinaryBinding())
+			Collections.sort(enclosed, new SourceLocationComparator());
 		return Collections.unmodifiableList(enclosed);
 	}
 
@@ -208,6 +190,14 @@ public class TypeElementImpl extends ElementImpl implements TypeElement {
 	@Override
 	public Element getEnclosingElement() {
 		ReferenceBinding binding = (ReferenceBinding)this._binding;
+		if (binding instanceof LocalTypeBinding local && this.getKind() == ElementKind.ENUM) {
+			TypeDeclaration typeDecl = local.scope.referenceContext;
+			if (typeDecl.allocation != null && typeDecl.allocation.enumConstant != null) {
+				FieldBinding fBinding = typeDecl.allocation.enumConstant.binding;
+				if (fBinding != null)
+					return this._env.getFactory().newElement(fBinding);
+			}
+		}
 		ReferenceBinding enclosingType = binding.enclosingType();
 		if (null == enclosingType) {
 			// this is a top level type; get its package

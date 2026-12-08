@@ -1,5 +1,5 @@
 /*******************************************************************************
- * Copyright (c) 2007, 2021 IBM Corporation and others.
+ * Copyright (c) 2007, 2024 IBM Corporation and others.
  *
  * This program and the accompanying materials
  * are made available under the terms of the Eclipse Public License 2.0
@@ -18,7 +18,6 @@
  *******************************************************************************/
 package org.eclipse.jdt.internal.compiler.tool;
 
-import java.io.BufferedOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.io.OutputStream;
@@ -28,17 +27,8 @@ import java.nio.charset.Charset;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
-import java.util.ArrayList;
-import java.util.Collection;
-import java.util.Collections;
-import java.util.HashMap;
-import java.util.Iterator;
-import java.util.List;
-import java.util.Locale;
-import java.util.Map;
-import java.util.Optional;
+import java.util.*;
 import java.util.stream.Stream;
-
 import javax.annotation.processing.Processor;
 import javax.tools.Diagnostic;
 import javax.tools.DiagnosticListener;
@@ -47,7 +37,6 @@ import javax.tools.JavaFileManager.Location;
 import javax.tools.JavaFileObject;
 import javax.tools.StandardJavaFileManager;
 import javax.tools.StandardLocation;
-
 import org.eclipse.jdt.core.compiler.CategorizedProblem;
 import org.eclipse.jdt.core.compiler.CharOperation;
 import org.eclipse.jdt.core.compiler.CompilationProgress;
@@ -79,7 +68,8 @@ public class EclipseCompilerImpl extends Main {
 	private static final String RELEASE_FILE = "release"; //$NON-NLS-1$
 	private static final String JAVA_VERSION = "JAVA_VERSION"; //$NON-NLS-1$
 	private HashMap<CompilationUnit, JavaFileObject> javaFileObjectMap;
-	Iterable<? extends JavaFileObject> compilationUnits;
+	/** Corresponds to filenames in plain batch compilation, indices are synced also with modNames. */
+	List<JavaFileObject> compilationUnits;
 	public JavaFileManager fileManager;
 	protected Processor[] processors;
 	public DiagnosticListener<? super JavaFileObject> diagnosticListener;
@@ -174,24 +164,20 @@ public class EclipseCompilerImpl extends Main {
 							throw new IllegalArgumentException(this.bind("unit.missing", name)); //$NON-NLS-1$
 					}
 
-					CompilationUnit cu = new CompilationUnit(null,
+					String encoding = getDefaultEncoding();
+					try {
+						CompilationUnit cu = new CompilationUnit(javaFileObject.getCharContent(false).toString().toCharArray(),
 							name,
-							null,
+							encoding,
 							this.destinationPaths[i],
-							shouldIgnoreOptionalProblems(this.ignoreOptionalProblemsFromFolders, name.toCharArray()), this.modNames[i]) {
-
-							@Override
-							public char[] getContents() {
-								try {
-									return javaFileObject.getCharContent(true).toString().toCharArray();
-								} catch(IOException e) {
-									e.printStackTrace();
-									throw new AbortCompilationUnit(null, e, null);
-								}
-							}
-						};
+							shouldIgnoreOptionalProblems(this.ignoreOptionalProblemsFromFolders, name.toCharArray()),
+							this.modNames[i]);
 						units.add(cu);
 						this.javaFileObjectMap.put(cu, javaFileObject);
+					} catch (IOException e) {
+						e.printStackTrace();
+						throw new AbortCompilationUnit(null, e, encoding);
+					}
 				}
 				i++;
 			}
@@ -415,9 +401,7 @@ public class EclipseCompilerImpl extends Main {
 				outputLocation = new File(currentDestinationPath);
 				outputLocation.mkdirs();
 			}
-			for (int i = 0, fileCount = classFiles.length; i < fileCount; i++) {
-				// retrieve the key and the corresponding classfile
-				ClassFile classFile = classFiles[i];
+			for (ClassFile classFile : classFiles) {
 				char[] filename = classFile.fileName();
 				int length = filename.length;
 				char[] relativeName = new char[length + 6];
@@ -472,10 +456,11 @@ public class EclipseCompilerImpl extends Main {
 						}
 					}
 
-					try (OutputStream openOutputStream = javaFileForOutput.openOutputStream(); BufferedOutputStream bufferedOutputStream = new BufferedOutputStream(openOutputStream)) {
-						bufferedOutputStream.write(classFile.header, 0, classFile.headerOffset);
-						bufferedOutputStream.write(classFile.contents, 0, classFile.contentsOffset);
-						bufferedOutputStream.flush();
+					// the class file is already in two arrays: a buffer would only copy them
+					try (OutputStream openOutputStream = javaFileForOutput.openOutputStream()) {
+						openOutputStream.write(classFile.header, 0, classFile.headerOffset);
+						openOutputStream.write(classFile.contents, 0, classFile.contentsOffset);
+						openOutputStream.flush();
 					}
 				} catch (IOException e) {
 					this.logger.logNoClassFileCreated(currentDestinationPath, relativeStringName, e);
@@ -504,7 +489,12 @@ public class EclipseCompilerImpl extends Main {
 		// The code is now moved to handleLocations() which is invoked just before compilation
 		validateClasspathOptions(bootclasspaths, endorsedDirClasspaths, extdirsClasspaths);
 	}
-
+	@Override
+	protected void handleSingleModuleCompilation() {
+		if (!this.fileManager.hasLocation(StandardLocation.MODULE_SOURCE_PATH)) {
+			super.handleSingleModuleCompilation();
+		}
+	}
 	protected void handleLocations() {
 		ArrayList<FileSystem.Classpath> fileSystemClasspaths = new ArrayList<>();
 		EclipseFileManager eclipseJavaFileManager = null;
@@ -543,7 +533,7 @@ public class EclipseCompilerImpl extends Main {
 										EclipseFileManager efm = (EclipseFileManager) standardJavaFileManager;
 										@SuppressWarnings("resource") // XXX EclipseFileManager should close jrtfs but it looks like standardJavaFileManager is never closed
 										// Was leaking new JrtFileSystem(classpathJrt.file):
-										JrtFileSystem jrtfs = efm.getJrtFileSystem(classpathJrt.file);
+										JrtFileSystem jrtfs = efm.getJrtFileSystem(classpathJrt.file); // XXX use classpathJrt.jrtFileSystem??
 										efm.locationHandler.newSystemLocation(StandardLocation.SYSTEM_MODULES, jrtfs);
 									} catch (IOException e) {
 										String error = "Failed to create JRTFS from " + classpathJrt.file; //$NON-NLS-1$
@@ -589,9 +579,14 @@ public class EclipseCompilerImpl extends Main {
 			havePlatformPaths = true;
 		}
 		if (eclipseJavaFileManager != null) {
-			if ((eclipseJavaFileManager.flags & EclipseFileManager.HAS_EXT_DIRS) == 0
-					&& (eclipseJavaFileManager.flags & EclipseFileManager.HAS_BOOTCLASSPATH) != 0) {
-				fileSystemClasspaths.addAll(this.handleExtdirs(null));
+			if ((eclipseJavaFileManager.flags & EclipseFileManager.HAS_EXT_DIRS) == 0) {
+				if ((eclipseJavaFileManager.flags & EclipseFileManager.HAS_BOOTCLASSPATH) != 0) {
+					fileSystemClasspaths.addAll(this.handleExtdirs(null));
+				}
+			} else {
+				if (CompilerOptions.versionToJdkLevel(this.options.get(CompilerOptions.OPTION_TargetPlatform)) >= ClassFileConstants.JDK9) {
+					throw new IllegalArgumentException();
+				}
 			}
 		}
 		if (standardJavaFileManager != null) {
@@ -720,7 +715,7 @@ public class EclipseCompilerImpl extends Main {
 		} else if (javaFileManager != null) {
 			Classpath classpath = null;
 			if (this.fileManager.hasLocation(StandardLocation.SOURCE_PATH)) {
-				classpath = new ClasspathJsr199(this.fileManager, StandardLocation.SOURCE_PATH);
+				classpath = new ClasspathJsr199(this.fileManager, StandardLocation.SOURCE_PATH, new HashSet<>(this.compilationUnits), this::getNewParser);
 				fileSystemClasspaths.add(classpath);
 			}
 			// Add the locations to search for in specific order
@@ -732,12 +727,28 @@ public class EclipseCompilerImpl extends Main {
 				fileSystemClasspaths.add(classpath);
 			}
 			if (this.fileManager.hasLocation(StandardLocation.MODULE_SOURCE_PATH)) {
-				classpath = new ClasspathJsr199(this.fileManager, StandardLocation.MODULE_SOURCE_PATH);
-				fileSystemClasspaths.add(classpath);
+				try {
+					for (Set<Location> locs: this.fileManager.listLocationsForModules(StandardLocation.MODULE_SOURCE_PATH)) {
+						for (Location loc : locs) {
+							classpath = new ClasspathJsr199(this.fileManager, loc, new HashSet<>(this.compilationUnits), this::getNewParser);
+							fileSystemClasspaths.add(classpath);
+						}
+					}
+				} catch (IOException e) {
+					this.logger.logException(e);
+				}
 			}
 			if (this.fileManager.hasLocation(StandardLocation.MODULE_PATH)) {
-				classpath = new ClasspathJsr199(this.fileManager, StandardLocation.MODULE_PATH);
-				fileSystemClasspaths.add(classpath);
+				try {
+					for (Set<Location> locs: this.fileManager.listLocationsForModules(StandardLocation.MODULE_PATH)) {
+						for (Location loc : locs) {
+							classpath = new ClasspathJsr199(this.fileManager, loc);
+							fileSystemClasspaths.add(classpath);
+						}
+					}
+				} catch (IOException e) {
+					this.logger.logException(e);
+				}
 			}
 			classpath = new ClasspathJsr199(this.fileManager, StandardLocation.CLASS_PATH);
 			fileSystemClasspaths.add(classpath);
@@ -800,84 +811,82 @@ public class EclipseCompilerImpl extends Main {
 	@Override
 	protected void loggingExtraProblems() {
 		super.loggingExtraProblems();
-		for (@SuppressWarnings("rawtypes")
-			Iterator iterator = this.extraProblems.iterator(); iterator.hasNext(); ) {
-			final CategorizedProblem problem = (CategorizedProblem) iterator.next();
-			if (this.diagnosticListener != null && !isIgnored(problem)) {
-				Diagnostic<JavaFileObject> diagnostic = new Diagnostic<>() {
-					@Override
-					public String getCode() {
-						return null;
+		for (CategorizedProblem problem : this.extraProblems) {
+		if (this.diagnosticListener != null && !isIgnored(problem)) {
+			Diagnostic<JavaFileObject> diagnostic = new Diagnostic<>() {
+				@Override
+				public String getCode() {
+					return null;
+				}
+				@Override
+				public long getColumnNumber() {
+					if (problem instanceof DefaultProblem) {
+						return ((DefaultProblem) problem).column;
 					}
-					@Override
-					public long getColumnNumber() {
-						if (problem instanceof DefaultProblem) {
-							return ((DefaultProblem) problem).column;
-						}
-						return Diagnostic.NOPOS;
+					return Diagnostic.NOPOS;
+				}
+				@Override
+				public long getEndPosition() {
+					if (problem instanceof DefaultProblem) {
+						return ((DefaultProblem) problem).getSourceEnd();
 					}
-					@Override
-					public long getEndPosition() {
-						if (problem instanceof DefaultProblem) {
-							return ((DefaultProblem) problem).getSourceEnd();
-						}
-						return Diagnostic.NOPOS;
+					return Diagnostic.NOPOS;
+				}
+				@Override
+				public Kind getKind() {
+					if (problem.isError()) {
+						return Diagnostic.Kind.ERROR;
 					}
-					@Override
-					public Kind getKind() {
-						if (problem.isError()) {
-							return Diagnostic.Kind.ERROR;
-						}
-						if (problem.isWarning()) {
-							return Diagnostic.Kind.WARNING;
-						} else if (problem instanceof DefaultProblem && ((DefaultProblem) problem).isInfo()) {
-							return Diagnostic.Kind.NOTE;
-						}
-						return Diagnostic.Kind.OTHER;
+					if (problem.isWarning()) {
+						return Diagnostic.Kind.WARNING;
+					} else if (problem instanceof DefaultProblem && ((DefaultProblem) problem).isInfo()) {
+						return Diagnostic.Kind.NOTE;
 					}
-					@Override
-					public long getLineNumber() {
-						if (problem instanceof DefaultProblem) {
-							return ((DefaultProblem) problem).getSourceLineNumber();
-						}
-						return Diagnostic.NOPOS;
+					return Diagnostic.Kind.OTHER;
+				}
+				@Override
+				public long getLineNumber() {
+					if (problem instanceof DefaultProblem) {
+						return ((DefaultProblem) problem).getSourceLineNumber();
 					}
-					@Override
-					public String getMessage(Locale locale) {
-						return problem.getMessage();
+					return Diagnostic.NOPOS;
+				}
+				@Override
+				public String getMessage(Locale locale) {
+					return problem.getMessage();
+				}
+				@Override
+				public long getPosition() {
+					if (problem instanceof DefaultProblem) {
+						return ((DefaultProblem) problem).getSourceStart();
 					}
-					@Override
-					public long getPosition() {
-						if (problem instanceof DefaultProblem) {
-							return ((DefaultProblem) problem).getSourceStart();
-						}
-						return Diagnostic.NOPOS;
-					}
-					@Override
-					public JavaFileObject getSource() {
-						if (problem instanceof DefaultProblem) {
-							char[] originatingName = ((DefaultProblem) problem).getOriginatingFileName();
-							if (originatingName == null) {
-								return null;
-							}
-							File f = new File(new String(originatingName));
-							if (f.exists()) {
-								Charset charset = (EclipseCompilerImpl.this.fileManager instanceof EclipseFileManager) ?
-														((EclipseFileManager) EclipseCompilerImpl.this.fileManager).charset : Charset.defaultCharset();
-								return new EclipseFileObject(null, f.toURI(), JavaFileObject.Kind.SOURCE, charset);
-							}
+					return Diagnostic.NOPOS;
+				}
+				@Override
+				public JavaFileObject getSource() {
+					if (problem instanceof DefaultProblem) {
+						char[] originatingName = ((DefaultProblem) problem).getOriginatingFileName();
+						if (originatingName == null) {
 							return null;
 						}
+						File f = new File(new String(originatingName));
+						if (f.exists()) {
+							Charset charset = (EclipseCompilerImpl.this.fileManager instanceof EclipseFileManager) ?
+													((EclipseFileManager) EclipseCompilerImpl.this.fileManager).charset : Charset.defaultCharset();
+							return new EclipseFileObject(null, f.toURI(), JavaFileObject.Kind.SOURCE, charset);
+						}
 						return null;
 					}
-					@Override
-					public long getStartPosition() {
-						return getPosition();
-					}
-				};
-				this.diagnosticListener.report(diagnostic);
-			}
+					return null;
+				}
+				@Override
+				public long getStartPosition() {
+					return getPosition();
+				}
+			};
+			this.diagnosticListener.report(diagnostic);
 		}
+}
 	}
 	class Jsr199ProblemWrapper extends DefaultProblem {
 
@@ -979,5 +988,24 @@ public class EclipseCompilerImpl extends Main {
 			return this.original.getMarkerType();
 		}
 
+	}
+
+	@Override
+	protected CompilationUnit createCompilationUnit(int idx, String filename) {
+		// NOTE: use of idx relies on same order in these members:
+		// + from Main: filenames, modNames
+		// + here: compilationUnits (see comment at declaration)
+		// I.e., instead of using filenames[idx] we use compilationUnits.get(idx):
+		if (this.compilationUnits != null && idx < this.compilationUnits.size()) {
+			JavaFileObject javaFileObject = this.compilationUnits.get(idx);
+			if (filename.endsWith(javaFileObject.getName())) {
+				try {
+					return ClasspathJsr199.readCompilationUnit(javaFileObject, getDefaultEncoding());
+				} catch (IOException e) {
+					// nop
+				}
+			}
+		}
+		return null;
 	}
 }

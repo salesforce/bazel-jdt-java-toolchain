@@ -16,7 +16,7 @@ build:javac   --javacopt="-Xlint:none -verbose"
 build --strategy=Javac=worker --worker_quit_after_build
 
 # no bzlmod yet
-common --noenable_bzlmod
+common --enable_workspace --noenable_bzlmod
 
 
 # enable debug output

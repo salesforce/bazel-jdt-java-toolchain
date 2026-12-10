@@ -1,3 +1,6 @@
+# Bazel 8 disables WORKSPACE by default, this repo is not on Bzlmod yet
+common --enable_workspace --noenable_bzlmod
+
 # JDK 11
 build --java_language_version=17
 

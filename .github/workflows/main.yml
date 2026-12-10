@@ -52,6 +52,12 @@ jobs:
           - {language: 17, runtime: remotejdk_17} 
           - {language: 17, runtime: remotejdk_21} 
           - {language: 21, runtime: remotejdk_21} 
+          - {language: 21, runtime: remotejdk_25}
+          - {language: 25, runtime: remotejdk_25}
+        exclude:
+          # the javac example toolchains run javac on remotejdk_21, which cannot compile for JDK 25
+          - {compiler: javac, java_versions: {language: 21, runtime: remotejdk_25}}
+          - {compiler: javac, java_versions: {language: 25, runtime: remotejdk_25}}
         
     steps:
     - uses: actions/checkout@v4

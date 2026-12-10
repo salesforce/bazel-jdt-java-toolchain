@@ -7,7 +7,7 @@ load(
 )
 
 # define a custom javac toolchain because we want to build with a different set of javacopts
-RELEASES = (11, 17, 21)
+RELEASES = (11, 17, 21, 25)
 
 [
     default_java_toolchain(

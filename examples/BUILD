@@ -28,7 +28,7 @@ java_binary(
 )
 
 # define a custom jdt toolchain because we want to build with a different set of javacopts
-RELEASES = (11, 17, 21)
+RELEASES = (11, 17, 21, 25)
 
 [
     default_jdt_toolchain(

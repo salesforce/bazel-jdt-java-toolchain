@@ -15,7 +15,7 @@ filegroup(
     visibility = ["@//:__pkg__"],
 )
 
-RELEASES = (11, 17, 21)
+RELEASES = (11, 17, 21, 25)
 
 [
     default_java_toolchain(

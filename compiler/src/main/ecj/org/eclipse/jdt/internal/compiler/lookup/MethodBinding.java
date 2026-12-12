@@ -1,5 +1,5 @@
 /*******************************************************************************
- * Copyright (c) 2000, 2024 IBM Corporation and others.
+ * Copyright (c) 2000, 2026 IBM Corporation and others.
  *
  * This program and the accompanying materials
  * are made available under the terms of the Eclipse Public License 2.0
@@ -36,7 +36,6 @@
 package org.eclipse.jdt.internal.compiler.lookup;
 
 import java.util.List;
-
 import org.eclipse.jdt.core.compiler.CharOperation;
 import org.eclipse.jdt.internal.compiler.ClassFile;
 import org.eclipse.jdt.internal.compiler.ast.ASTNode;
@@ -50,6 +49,7 @@ import org.eclipse.jdt.internal.compiler.ast.TypeDeclaration;
 import org.eclipse.jdt.internal.compiler.ast.TypeReference.AnnotationPosition;
 import org.eclipse.jdt.internal.compiler.classfmt.ClassFileConstants;
 import org.eclipse.jdt.internal.compiler.codegen.ConstantPool;
+import org.eclipse.jdt.internal.compiler.env.IBinaryAnnotation;
 import org.eclipse.jdt.internal.compiler.impl.CompilerOptions;
 import org.eclipse.jdt.internal.compiler.util.Util;
 
@@ -64,8 +64,7 @@ public class MethodBinding extends Binding {
 	public ReferenceBinding declaringClass;
 	public TypeVariableBinding[] typeVariables = Binding.NO_TYPE_VARIABLES;
 	char[] signature;
-	public long tagBits;
-	public int extendedTagBits = 0; // See values in the interface ExtendedTagBits
+	public IBinaryAnnotation binaryPreviewAnnotation; // captures the exact preview feature of a preview API
 	// Used only for constructors
 	protected AnnotationBinding [] typeAnnotations = Binding.NO_ANNOTATIONS;
 
@@ -79,6 +78,7 @@ public class MethodBinding extends Binding {
 	public static byte PARAM_NULLITY = (byte) (PARAM_NONNULL | PARAM_NULLABLE);
 	public static byte PARAM_OWNING = 4;
 	public static byte PARAM_NOTOWNING = 8;
+	public static byte PARAM_MISSING_OWNING_ANN = 16;
 
 	public static byte flowBitFromAnnotationTagBit(long tagBit) {
 		if (tagBit == TagBits.AnnotationNonNull)
@@ -125,6 +125,23 @@ public MethodBinding(MethodBinding initialMethodBinding, ReferenceBinding declar
 	this.thrownExceptions = initialMethodBinding.thrownExceptions;
 	this.declaringClass = declaringClass;
 	declaringClass.storeAnnotationHolder(this, initialMethodBinding.declaringClass.retrieveAnnotationHolder(initialMethodBinding, true));
+}
+protected void copyFieldsFrom(MethodBinding other) {
+	this.modifiers = other.modifiers;
+	this.selector = other.selector;
+	this.returnType = other.returnType;
+	this.parameters = other.parameters;
+	this.thrownExceptions = other.thrownExceptions;
+	this.declaringClass = other.declaringClass;
+	this.extendedTagBits = other.extendedTagBits;
+	this.tagBits = other.tagBits;
+	this.typeAnnotations = other.typeAnnotations;
+	this.typeVariables = other.typeVariables;
+}
+public MethodBinding copy() {
+	MethodBinding copy = new MethodBinding();
+	copy.copyFieldsFrom(this);
+	return copy;
 }
 /* Answer true if the argument types & the receiver's parameters have the same erasure
 */
@@ -309,9 +326,6 @@ public final boolean canBeSeenBy(TypeBinding receiverType, InvocationSite invoca
 
 	SourceTypeBinding invocationType = scope.enclosingSourceType();
 	if (this.declaringClass.isInterface() && isStatic() && !isPrivate()) {
-		// Static interface methods can be explicitly invoked only through the type reference of the declaring interface or implicitly in the interface itself or via static import.
-		if (scope.compilerOptions().sourceLevel < ClassFileConstants.JDK1_8)
-			return false;
 		if ((invocationSite.isTypeAccess() || invocationSite.receiverIsImplicitThis()) && TypeBinding.equalsEquals(receiverType, this.declaringClass))
 			return true;
 		return false;
@@ -363,13 +377,8 @@ public final boolean canBeSeenBy(TypeBinding receiverType, InvocationSite invoca
 	if (isPrivate()) {
 		// answer true if the receiverType is the declaringClass
 		// AND the invocationType and the declaringClass have a common enclosingType
-		receiverCheck: {
-			if (TypeBinding.notEquals(receiverType, this.declaringClass)) {
-				// special tolerance for type variable direct bounds, but only if compliance <= 1.6, see: https://bugs.eclipse.org/bugs/show_bug.cgi?id=334622
-				if (scope.compilerOptions().complianceLevel <= ClassFileConstants.JDK1_6 && receiverType.isTypeVariable() && ((TypeVariableBinding) receiverType).isErasureBoundTo(this.declaringClass.erasure()))
-					break receiverCheck;
-				return false;
-			}
+		if (TypeBinding.notEquals(receiverType, this.declaringClass)) {
+			return false;
 		}
 
 		if (TypeBinding.notEquals(invocationType, this.declaringClass)) {
@@ -413,21 +422,22 @@ public final boolean canBeSeenBy(TypeBinding receiverType, InvocationSite invoca
 	return false;
 }
 
-public List<TypeBinding> collectMissingTypes(List<TypeBinding> missingTypes) {
+public List<TypeBinding> collectMissingTypes(List<TypeBinding> missingTypes, boolean considerReturnType) {
 	if ((this.tagBits & TagBits.HasMissingType) != 0) {
-		missingTypes = this.returnType.collectMissingTypes(missingTypes);
-		for (int i = 0, max = this.parameters.length; i < max; i++) {
-			missingTypes = this.parameters[i].collectMissingTypes(missingTypes);
+		if (considerReturnType) {
+			missingTypes = this.returnType.collectMissingTypes(missingTypes);
 		}
-		for (int i = 0, max = this.thrownExceptions.length; i < max; i++) {
-			missingTypes = this.thrownExceptions[i].collectMissingTypes(missingTypes);
+		for (TypeBinding parameter : this.parameters) {
+			missingTypes = parameter.collectMissingTypes(missingTypes);
 		}
-		for (int i = 0, max = this.typeVariables.length; i < max; i++) {
-			TypeVariableBinding variable = this.typeVariables[i];
+		for (ReferenceBinding thrownException : this.thrownExceptions) {
+			missingTypes = thrownException.collectMissingTypes(missingTypes);
+		}
+		for (TypeVariableBinding variable : this.typeVariables) {
 			missingTypes = variable.superclass().collectMissingTypes(missingTypes);
 			ReferenceBinding[] interfaces = variable.superInterfaces();
-			for (int j = 0, length = interfaces.length; j < length; j++) {
-				missingTypes = interfaces[j].collectMissingTypes(missingTypes);
+			for (ReferenceBinding binding : interfaces) {
+				missingTypes = binding.collectMissingTypes(missingTypes);
 			}
 		}
 	}
@@ -522,6 +532,9 @@ public final char[] constantPoolName() {
  * After method verifier has finished, fill in missing @NonNull specification from the applicable default.
  */
 protected void fillInDefaultNonNullness(AbstractMethodDeclaration sourceMethod, boolean needToApplyReturnNonNullDefault, ParameterNonNullDefaultProvider needToApplyParameterNonNullDefault) {
+	if (sourceMethod != null && sourceMethod.isCompactConstructor()) {
+		return; // parameters aka record components are declared elsewhere
+	}
 	if (this.parameterFlowBits == null)
 		this.parameterFlowBits = new byte[this.parameters.length];
 	boolean added = false;
@@ -562,6 +575,9 @@ protected void fillInDefaultNonNullness18(AbstractMethodDeclaration sourceMethod
 	MethodBinding original = original();
 	if(original == null) {
 		return;
+	}
+	if (sourceMethod != null && sourceMethod.isCompactConstructor()) {
+		return; // parameters aka record components are declared elsewhere
 	}
 	ParameterNonNullDefaultProvider hasNonNullDefaultForParameter = hasNonNullDefaultForParameter(sourceMethod);
 	if (hasNonNullDefaultForParameter.hasAnyNonNullDefault()) {
@@ -604,9 +620,9 @@ public MethodBinding findOriginalInheritedMethod(MethodBinding inheritedMethod) 
 	if (TypeBinding.notEquals(inheritedOriginal.declaringClass, superType)) {
 		// must find inherited method with the same substituted variables
 		MethodBinding[] superMethods = ((ReferenceBinding) superType).getMethods(inheritedOriginal.selector, inheritedOriginal.parameters.length);
-		for (int m = 0, l = superMethods.length; m < l; m++)
-			if (superMethods[m].original() == inheritedOriginal)
-				return superMethods[m];
+		for (MethodBinding superMethod : superMethods)
+			if (superMethod.original() == inheritedOriginal)
+				return superMethod;
 	}
 	return inheritedOriginal;
 }
@@ -624,14 +640,14 @@ public char[] genericSignature() {
 	StringBuilder sig = new StringBuilder(10);
 	if (this.typeVariables != Binding.NO_TYPE_VARIABLES) {
 		sig.append('<');
-		for (int i = 0, length = this.typeVariables.length; i < length; i++) {
-			sig.append(this.typeVariables[i].genericSignature());
+		for (TypeVariableBinding typeVariable : this.typeVariables) {
+			sig.append(typeVariable.genericSignature());
 		}
 		sig.append('>');
 	}
 	sig.append('(');
-	for (int i = 0, length = this.parameters.length; i < length; i++) {
-		sig.append(this.parameters[i].genericTypeSignature());
+	for (TypeBinding parameter : this.parameters) {
+		sig.append(parameter.genericTypeSignature());
 	}
 	sig.append(')');
 	if (this.returnType != null)
@@ -676,7 +692,7 @@ public AnnotationBinding[] getAnnotations() {
 @Override
 public long getAnnotationTagBits() {
 	MethodBinding originalMethod = original();
-	if ((originalMethod.tagBits & TagBits.AnnotationResolved) == 0 && originalMethod.declaringClass instanceof SourceTypeBinding) {
+	if ((originalMethod.extendedTagBits & ExtendedTagBits.AnnotationResolved) == 0 && originalMethod.declaringClass instanceof SourceTypeBinding) {
 		ClassScope scope = ((SourceTypeBinding) originalMethod.declaringClass).scope;
 		if (scope != null) {
 			TypeDeclaration typeDecl = scope.referenceContext;
@@ -837,12 +853,6 @@ public final boolean isDefault() {
 	return !isPublic() && !isProtected() && !isPrivate();
 }
 
-/* Answer true if the receiver is a system generated default abstract method
-*/
-public final boolean isDefaultAbstract() {
-	return (this.modifiers & ExtraCompilerModifiers.AccDefaultAbstract) != 0;
-}
-
 /* Answer true if the receiver is a default method (Java 8 feature) */
 public boolean isDefaultMethod() {
 	return (this.modifiers & ExtraCompilerModifiers.AccDefaultMethod) != 0;
@@ -868,14 +878,6 @@ public final boolean isImplementing() {
 	return (this.modifiers & ExtraCompilerModifiers.AccImplementing) != 0;
 }
 
-
-/* Answer true if the method is an implicit method - only for records
-*/
-public final boolean isImplicit() {
-	return (this.extendedTagBits & ExtendedTagBits.isImplicit) != 0;
-}
-
-
 /*
  * Answer true if the receiver is a "public static void main(String[])" method
  */
@@ -887,6 +889,25 @@ public final boolean isMain() {
 		TypeBinding paramType = this.parameters[0];
 		if (paramType.dimensions() == 1 && paramType.leafComponentType().id == TypeIds.T_JavaLangString) {
 			return true;
+		}
+	}
+	return false;
+}
+public final boolean isCandindateMain() {
+	if (this.parameters.length > 1) {
+		return false;
+	}
+	if (this.selector.length == 4 && CharOperation.equals(this.selector, TypeConstants.MAIN)
+			&& ((this.modifiers & ClassFileConstants.AccPrivate) == 0)
+			&& TypeBinding.VOID == this.returnType) {
+		if (this.parameters.length == 0) {
+			return true;
+		}
+		if (this.parameters.length == 1) {
+			TypeBinding paramType = this.parameters[0];
+			if (paramType.dimensions() == 1 && paramType.leafComponentType().id == TypeIds.T_JavaLangString) {
+				return true;
+			}
 		}
 	}
 	return false;
@@ -971,12 +992,6 @@ public boolean isParameterizedGeneric() {
 public boolean isPolymorphic() {
 	return false;
 }
-/* Answer true if the receiver's declaring type is deprecated (or any of its enclosing types)
-*/
-public final boolean isViewedAsDeprecated() {
-	return (this.modifiers & (ClassFileConstants.AccDeprecated | ExtraCompilerModifiers.AccDeprecatedImplicitly)) != 0;
-}
-
 @Override
 public final int kind() {
 	return Binding.METHOD;
@@ -1111,8 +1126,8 @@ public final char[] computeSignature(ClassFile classFile) {
 		// take into account the synthetic argument type signatures as well
 		ReferenceBinding[] syntheticArgumentTypes = this.declaringClass.syntheticEnclosingInstanceTypes();
 		if (syntheticArgumentTypes != null) {
-			for (int i = 0, count = syntheticArgumentTypes.length; i < count; i++) {
-				ReferenceBinding syntheticArgumentType = syntheticArgumentTypes[i];
+			for (ReferenceBinding syntheticArgumentType : syntheticArgumentTypes) {
+
 				if ((syntheticArgumentType.tagBits & TagBits.ContainsNestedTypeReferences) != 0) {
 					this.tagBits |= TagBits.ContainsNestedTypeReferences;
 					if (classFile != null)
@@ -1128,8 +1143,7 @@ public final char[] computeSignature(ClassFile classFile) {
 	}
 
 	if (targetParameters != Binding.NO_PARAMETERS) {
-		for (int i = 0, max = targetParameters.length; i < max; i++) {
-			TypeBinding targetParameter = targetParameters[i];
+		for (TypeBinding targetParameter : targetParameters) {
 			TypeBinding leafTargetParameterType = targetParameter.leafComponentType();
 			if ((leafTargetParameterType.tagBits & TagBits.ContainsNestedTypeReferences) != 0) {
 				this.tagBits |= TagBits.ContainsNestedTypeReferences;
@@ -1193,8 +1207,7 @@ public char[] signature(ClassFile classFile) {
 				// take into account the synthetic argument type signatures as well
 				ReferenceBinding[] syntheticArgumentTypes = this.declaringClass.syntheticEnclosingInstanceTypes();
 				if (syntheticArgumentTypes != null) {
-					for (int i = 0, count = syntheticArgumentTypes.length; i < count; i++) {
-						ReferenceBinding syntheticArgumentType = syntheticArgumentTypes[i];
+					for (ReferenceBinding syntheticArgumentType : syntheticArgumentTypes) {
 						if ((syntheticArgumentType.tagBits & TagBits.ContainsNestedTypeReferences) != 0) {
 							Util.recordNestedType(classFile, syntheticArgumentType);
 						}
@@ -1206,8 +1219,7 @@ public char[] signature(ClassFile classFile) {
 			}
 
 			if (targetParameters != Binding.NO_PARAMETERS) {
-				for (int i = 0, max = targetParameters.length; i < max; i++) {
-					TypeBinding targetParameter = targetParameters[i];
+				for (TypeBinding targetParameter : targetParameters) {
 					TypeBinding leafTargetParameterType = targetParameter.leafComponentType();
 					if ((leafTargetParameterType.tagBits & TagBits.ContainsNestedTypeReferences) != 0) {
 						Util.recordNestedType(classFile, leafTargetParameterType);
@@ -1249,10 +1261,7 @@ public AbstractMethodDeclaration sourceMethod() {
 	if (isSynthetic()) {
 		return null;
 	}
-	SourceTypeBinding sourceType;
-	try {
-		sourceType = (SourceTypeBinding) this.declaringClass;
-	} catch (ClassCastException e) {
+	if (!(this.declaringClass instanceof SourceTypeBinding sourceType)) {
 		return null;
 	}
 
@@ -1280,13 +1289,6 @@ public final int sourceStart() {
 	return method.sourceStart;
 }
 
-/**
- * Returns the method to use during tiebreak (usually the method itself).
- * For generic method invocations, tiebreak needs to use generic method with erasure substitutes.
- */
-public MethodBinding tiebreakMethod() {
-	return this;
-}
 @Override
 public String toString() {
 	StringBuilder output = new StringBuilder(10);
@@ -1348,8 +1350,8 @@ static int getNonNullByDefaultValue(AnnotationBinding annotation) {
 	} else if (elementValuePairs.length > 0) {
 		// evaluate the contained EnumConstantSignatures:
 		int nullness = 0;
-		for (int i = 0; i < elementValuePairs.length; i++)
-			nullness |= Annotation.nullLocationBitsFromAnnotationValue(elementValuePairs[i].getValue());
+		for (ElementValuePair elementValuePair : elementValuePairs)
+			nullness |= Annotation.nullLocationBitsFromAnnotationValue(elementValuePair.getValue());
 		return nullness;
 	} else {
 		// empty argument: cancel all defaults from enclosing scopes
@@ -1403,7 +1405,7 @@ public ParameterNonNullDefaultProvider hasNonNullDefaultForParameter(AbstractMet
 		return trueFound ? ParameterNonNullDefaultProvider.TRUE_PROVIDER : ParameterNonNullDefaultProvider.FALSE_PROVIDER;
 	}
 //pre: null annotation analysis is enabled
-private boolean hasNonNullDefaultForType(TypeBinding type, int location, AbstractMethodDeclaration srcMethod, int start) {
+protected boolean hasNonNullDefaultForType(TypeBinding type, int location, AbstractMethodDeclaration srcMethod, int start) {
 	if (type != null && !type.acceptsNonNullDefault() && srcMethod != null && srcMethod.scope.environment().usesNullTypeAnnotations())
 		return false;
 	if ((this.modifiers & ExtraCompilerModifiers.AccIsDefaultConstructor) != 0)
@@ -1414,17 +1416,14 @@ private boolean hasNonNullDefaultForType(TypeBinding type, int location, Abstrac
 }
 
 public boolean redeclaresPublicObjectMethod(Scope scope) {
-	ReferenceBinding javaLangObject = scope.getJavaLangObject();
-	MethodBinding [] methods = javaLangObject.getMethods(this.selector);
-	for (int i = 0, length = methods == null ? 0 : methods.length; i < length; i++) {
-		final MethodBinding method = methods[i];
-		if (!method.isPublic() || method.isStatic() || method.parameters.length != this.parameters.length)
-			continue;
-		if (MethodVerifier.doesMethodOverride(this, method, scope.environment()))
-			return true;
-	}
-	return false;
+	 if (this.selector[0] == 'h')
+		 return this.parameters.length == 0 && this.selector.length == 8 && CharOperation.equals(this.selector, TypeConstants.HASHCODE);
+	 if (this.selector[0] == 't')
+		 return this.parameters.length == 0 && this.selector.length == 8 && CharOperation.equals(this.selector, TypeConstants.TOSTRING);
+	 return this.selector[0] == 'e' && this.parameters.length == 1 && this.selector.length == 6
+						&& CharOperation.equals(this.selector, TypeConstants.EQUALS) && TypeBinding.equalsEquals(this.parameters[0], scope.getJavaLangObject());
 }
+
 public boolean isVoidMethod() {
 	return this.returnType == TypeBinding.VOID;
 }
@@ -1432,17 +1431,6 @@ public boolean doesParameterLengthMatch(int suggestedParameterLength) {
 	int len = this.parameters.length;
 	return len <= suggestedParameterLength || (isVarargs() && len == suggestedParameterLength + 1);
 }
-public void updateTypeVariableBinding(TypeVariableBinding previousBinding, TypeVariableBinding updatedBinding) {
-	TypeVariableBinding[] bindings = this.typeVariables;
-	if (bindings != null) {
-		for (int i = 0; i < bindings.length; i++) {
-			if (bindings[i] == previousBinding) { //$IDENTITY-COMPARISON$
-				bindings[i] = updatedBinding;
-			}
-		}
-	}
-}
-
 /**
  * Identifies whether the method has Polymorphic signature based on <a href=https://docs.oracle.com/javase/specs/jls/se11/html/jls-15.html#jls-15.12.3>jls-15.12.3</a><br/>
  *
@@ -1460,21 +1448,12 @@ public boolean hasPolymorphicSignature(Scope scope) {
 	if ((this.tagBits & TagBits.AnnotationPolymorphicSignature) != 0) {
 		return true;
 	}
-	if (this.isNative()	&& this.isVarargs() && this.parameters.length == 1) {
-		/*
-		 *  here type will be arrayType we will come here only if the method is of type
-		 *  varargs(represented by arraytype) and with only one parameter.
-		 */
-		if (this.parameters[0].leafComponentType().id == TypeIds.T_JavaLangObject) {
-			ReferenceBinding declaringClassLocal = this.declaringClass;
-			if ((declaringClassLocal != null) && (declaringClassLocal.id == scope.getJavaLangInvokeMethodHandle().id
-					|| declaringClassLocal.id == scope.getJavaLangInvokeVarHandle().id)) {
-				return true;
-			}
-		}
-	}
-
-	return false;
+	return this.isNative() && this.isVarargs() && this.parameters.length == 1 &&
+			this.parameters[0].leafComponentType().id == TypeIds.T_JavaLangObject &&
+				this.declaringClass.compoundName.length == 4 &&
+				CharOperation.equals(this.declaringClass.compoundName[0], TypeConstants.JAVA) &&
+				(CharOperation.equals(this.declaringClass.compoundName, TypeConstants.JAVA_LANG_INVOKE_METHODHANDLE)
+						|| CharOperation.equals(this.declaringClass.compoundName, TypeConstants.JAVA_LANG_INVOKE_VARHANDLE));
 }
 public boolean isClosingMethod() {
 	boolean isCloseMethod = CharOperation.equals(this.selector, TypeConstants.CLOSE) && this.parameters == NO_PARAMETERS;  // close()
@@ -1496,6 +1475,17 @@ public boolean notownsParameter(int i) {
 		return (this.parameterFlowBits[i] & PARAM_NOTOWNING) != 0;
 	return false;
 }
+public boolean parameterHasMissingOwningAnnotation(int rank) {
+	if (this.parameterFlowBits != null)
+		return (this.parameterFlowBits[rank] & PARAM_MISSING_OWNING_ANN) != 0;
+	return false;
+}
+public void markMissingOwningAnnotationOnParameter(int rank) {
+	if (this.parameterFlowBits == null)
+		this.parameterFlowBits = new byte[this.parameters.length];
+	this.parameterFlowBits[rank] |= PARAM_MISSING_OWNING_ANN;
+}
+
 /** @return TRUE means @NonNull declared, FALSE means @Nullable declared, null means nothing declared */
 public Boolean getParameterNullness(int idx) {
 	if (this.parameterFlowBits != null) {
@@ -1528,6 +1518,13 @@ public boolean isWellknownMethod(char[][] compoundClassName, char[] wellKnownSel
 public boolean isWellknownMethod(int typeId, char[] wellKnownSelector) {
 	return this.declaringClass.id == typeId
 			&& CharOperation.equals(this.selector, wellKnownSelector);
+}
+public boolean isAsVisible(ReferenceBinding declaringType) {
+		if (declaringType.modifiers == this.modifiers || this.isPublic() || declaringType.isPrivate()) return true;
+		if (declaringType.isPublic()) return false;
+		if (this.isProtected()) return true;
+		if (declaringType.isProtected()) return false;
+		return !this.isPrivate();
 }
 }
 

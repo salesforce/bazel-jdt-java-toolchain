@@ -23,8 +23,9 @@
 
 package org.eclipse.jdt.internal.compiler.lookup;
 
+import java.util.Arrays;
 import java.util.Set;
-
+import java.util.stream.Stream;
 import org.eclipse.jdt.internal.compiler.ast.Wildcard;
 import org.eclipse.jdt.internal.compiler.classfmt.ClassFileConstants;
 
@@ -68,22 +69,10 @@ public class IntersectionTypeBinding18 extends ReferenceBinding {
 	}
 
 	@Override
-	protected MethodBinding[] getInterfaceAbstractContracts(Scope scope, boolean replaceWildcards, boolean filterDefaultMethods) throws InvalidBindingException {
-		int typesLength = this.intersectingTypes.length;
-		MethodBinding[][] methods = new MethodBinding[typesLength][];
-		int contractsLength = 0;
-		for (int i = 0; i < typesLength; i++) {
-			methods[i] = this.intersectingTypes[i].getInterfaceAbstractContracts(scope, replaceWildcards, true);
-			contractsLength += methods[i].length;
-		}
-		MethodBinding[] contracts = new MethodBinding[contractsLength];
-		int idx = 0;
-		for (int i = 0; i < typesLength; i++) {
-			int len = methods[i].length;
-			System.arraycopy(methods[i], 0, contracts, idx, len);
-			idx += len;
-		}
-		return contracts;
+	protected Stream<MethodBinding> collateFunctionalInterfaceContracts(Scope scope, boolean replaceWildcards, Set<ReferenceBinding> visitedInterfaces) throws DysfunctionalInterfaceException {
+		return Arrays.stream(this.intersectingTypes).flatMap( //
+						intersectingType -> intersectingType.collateFunctionalInterfaceContracts(scope, replaceWildcards, visitedInterfaces) //
+		);
 	}
 
 	@Override
@@ -130,12 +119,7 @@ public class IntersectionTypeBinding18 extends ReferenceBinding {
 
 	@Override
 	public char[] constantPoolName() {
-		TypeBinding erasure = erasure();
-		if (erasure != this) //$IDENTITY-COMPARISON$
-			return erasure.constantPoolName();
-		if (this.intersectingTypes[0].id == TypeIds.T_JavaLangObject && this.intersectingTypes.length > 1)
-			return this.intersectingTypes[1].constantPoolName(); // improve stack map
-		return this.intersectingTypes[0].constantPoolName();
+		return erasure().constantPoolName();
 	}
 
 	@Override
@@ -212,7 +196,7 @@ public class IntersectionTypeBinding18 extends ReferenceBinding {
 		if (TypeBinding.equalsEquals(this, other))
 			return true;
 		if (other instanceof ReferenceBinding) {
-			TypeBinding[] rightIntersectingTypes = ((ReferenceBinding) other).getIntersectingTypes();
+			TypeBinding[] rightIntersectingTypes = other.getIntersectingTypes();
 			if (rightIntersectingTypes != null && rightIntersectingTypes.length > 1) {
 				int numRequired = rightIntersectingTypes.length;
 				TypeBinding[] required = new TypeBinding[numRequired];
@@ -231,29 +215,32 @@ public class IntersectionTypeBinding18 extends ReferenceBinding {
 				return false;
 			}
 		}
-		for (int i = 0; i < this.intersectingTypes.length; i++) {
-			if (this.intersectingTypes[i].isSubtypeOf(other, false))
+		for (ReferenceBinding intersectingType : this.intersectingTypes) {
+			if (intersectingType.isSubtypeOf(other, false))
 				return true;
 		}
 		return false;
 	}
 
 	@Override
-	public TypeBinding erasure() {
-		int classIdx = -1;
-		for (int i = 0; i < this.intersectingTypes.length; i++) {
-			if (this.intersectingTypes[i].isClass() && this.intersectingTypes[i].id != TypeIds.T_JavaLangObject) { // ignore j.l.Object to improve stack map
-				if (classIdx == -1) {
-					classIdx = i;
-				} else {
-					classIdx = Integer.MAX_VALUE;
-					break;
-				}
+	public boolean isProperType(boolean admitCapture18) {
+		enterRecursiveFunction();
+		try {
+			for (ReferenceBinding binding : this.intersectingTypes) {
+				if (!binding.isProperType(admitCapture18))
+					return false;
 			}
+		} finally {
+			exitRecursiveFunction();
 		}
-		if (classIdx > -1 && classIdx < Integer.MAX_VALUE)
-			return this.intersectingTypes[classIdx].erasure();
-		return this;
+		return true;
+	}
+
+	@Override
+	public TypeBinding erasure() {
+		if (this.intersectingTypes.length > 1 && this.intersectingTypes[0].id == TypeIds.T_JavaLangObject)
+			return this.intersectingTypes[1].erasure();
+		return this.intersectingTypes[0].erasure();
 	}
 
 	@Override
@@ -327,8 +314,7 @@ public class IntersectionTypeBinding18 extends ReferenceBinding {
 	}
 
 	public TypeBinding getSAMType(Scope scope) {
-		for (int i = 0, max = this.intersectingTypes.length; i < max; i++) {
-			TypeBinding typeBinding = this.intersectingTypes[i];
+		for (ReferenceBinding typeBinding : this.intersectingTypes) {
 			MethodBinding methodBinding = typeBinding.getSingleAbstractMethod(scope, true);
 			// Why doesn't getSingleAbstractMethod do as the javadoc says, and return null
 			// when it is not a SAM type
@@ -341,15 +327,19 @@ public class IntersectionTypeBinding18 extends ReferenceBinding {
 
 	@Override
 	void collectInferenceVariables(Set<InferenceVariable> variables) {
-		for (int i = 0; i < this.intersectingTypes.length; i++)
-			this.intersectingTypes[i].collectInferenceVariables(variables);
+		for (ReferenceBinding intersectingType : this.intersectingTypes)
+			intersectingType.collectInferenceVariables(variables);
 	}
 
 	@Override
 	public ReferenceBinding upwardsProjection(Scope scope, TypeBinding[] mentionedTypeVariables) {
 		ReferenceBinding[] projectedTypes = new ReferenceBinding[this.intersectingTypes.length];
 		for (int i = 0; i < this.intersectingTypes.length; ++i) {
-			projectedTypes[i] =  this.intersectingTypes[i].upwardsProjection(scope, mentionedTypeVariables);
+			TypeBinding projected = this.intersectingTypes[i].upwardsProjection(scope, mentionedTypeVariables);
+			if (projected instanceof ReferenceBinding refBinding)
+				projectedTypes[i] =  refBinding;
+			else
+				return null;
 		}
 		return (ReferenceBinding) scope.environment().createIntersectionType18(projectedTypes);
 	}
@@ -358,7 +348,11 @@ public class IntersectionTypeBinding18 extends ReferenceBinding {
 	public ReferenceBinding downwardsProjection(Scope scope, TypeBinding[] mentionedTypeVariables) {
 		ReferenceBinding[] projectedTypes = new ReferenceBinding[this.intersectingTypes.length];
 		for (int i = 0; i < this.intersectingTypes.length; ++i) {
-			projectedTypes[i] = this.intersectingTypes[i].downwardsProjection(scope, mentionedTypeVariables);
+			TypeBinding projected = this.intersectingTypes[i].downwardsProjection(scope, mentionedTypeVariables);
+			if (projected instanceof ReferenceBinding refBind)
+				projectedTypes[i] = refBind;
+			else
+				return null;
 		}
 		return (ReferenceBinding) scope.environment().createIntersectionType18(projectedTypes);
 	}
@@ -367,8 +361,8 @@ public class IntersectionTypeBinding18 extends ReferenceBinding {
 	public boolean mentionsAny(TypeBinding[] parameters, int idx) {
 		if (super.mentionsAny(parameters, idx))
 			return true;
-		for (int i = 0; i < this.intersectingTypes.length; i++) {
-			if (this.intersectingTypes[i].mentionsAny(parameters, -1))
+		for (ReferenceBinding intersectingType : this.intersectingTypes) {
+			if (intersectingType.mentionsAny(parameters, -1))
 				return true;
 		}
 		return false;

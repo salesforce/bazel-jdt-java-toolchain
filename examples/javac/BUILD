@@ -6,13 +6,23 @@ load(
     "default_java_toolchain"
 )
 
+# javac must run on a JDK at least as recent as the runtime it compiles for, otherwise it stays on remotejdk_21
+config_setting(
+    name = "runtime_25",
+    values = {"java_runtime_version": "remotejdk_25"},
+)
+
 # define a custom javac toolchain because we want to build with a different set of javacopts
-RELEASES = (11, 17, 21)
+RELEASES = (11, 17, 21, 25)
 
 [
     default_java_toolchain(
         name = "my_verbose_javac_example_%d" % release,
         configuration = PREBUILT_TOOLCHAIN_CONFIGURATION,
+        java_runtime = select({
+            ":runtime_25": "@rules_java//toolchains:remotejdk_25",
+            "//conditions:default": "@rules_java//toolchains:remotejdk_21",
+        }),
         misc = [
             "-Xlint:all",  # turn on warning, which should give us an indicator javac is used,
         ],

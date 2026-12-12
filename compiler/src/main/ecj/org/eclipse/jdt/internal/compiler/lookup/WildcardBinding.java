@@ -29,7 +29,6 @@ package org.eclipse.jdt.internal.compiler.lookup;
 
 import java.util.List;
 import java.util.Set;
-
 import org.eclipse.jdt.core.compiler.CharOperation;
 import org.eclipse.jdt.internal.compiler.ast.Annotation;
 import org.eclipse.jdt.internal.compiler.ast.Wildcard;
@@ -41,7 +40,7 @@ import org.eclipse.jdt.internal.compiler.impl.CompilerOptions;
  * abstract parameterized types, e.g. List<String> is not compatible with List<Object>,
  * but compatible with List<?>.
  */
-public class WildcardBinding extends ReferenceBinding {
+public class WildcardBinding extends ReferenceBinding implements HotSwappable{
 
 	public ReferenceBinding genericType;
 	public int rank;
@@ -53,6 +52,7 @@ public class WildcardBinding extends ReferenceBinding {
 	ReferenceBinding[] superInterfaces;
 	TypeVariableBinding typeVariable; // corresponding variable
 	LookupEnvironment environment;
+	long nullTagBitsFromErasedObjectBound = 0; // stores null info from '? extends @NonNull Object'
 
 	/**
 	 * When unbound, the bound denotes the corresponding type variable (so as to retrieve its bound lazily)
@@ -136,8 +136,7 @@ public class WildcardBinding extends ReferenceBinding {
 		long nullTagBits = 0L;
 		AnnotationBinding [] annotations = this.typeAnnotations;
 		if (annotations != null) {
-			for (int i = 0, length = annotations.length; i < length; i++) {
-				AnnotationBinding annotation = annotations[i];
+			for (AnnotationBinding annotation : annotations) {
 				if (annotation != null) {
 					if (annotation.type.hasNullBit(TypeIds.BitNullableAnnotation)) {
 						if ((nullTagBits & TagBits.AnnotationNonNull) == 0) {
@@ -163,46 +162,46 @@ public class WildcardBinding extends ReferenceBinding {
 				}
 			}
 		}
-		if (this.bound != null && this.bound.isValidBinding()) {
-			long boundNullTagBits = this.bound.tagBits & TagBits.AnnotationNullMASK;
-			if (boundNullTagBits != 0L) {
-				if (this.boundKind == Wildcard.SUPER) {
-					if ((boundNullTagBits & TagBits.AnnotationNullable) != 0) {
-						if (nullTagBits == 0L) {
-							nullTagBits = TagBits.AnnotationNullable;
-						} else if (wildcard != null && (nullTagBits & TagBits.AnnotationNonNull) != 0) {
-							Annotation annotation = wildcard.bound.findAnnotation(boundNullTagBits);
-							if (annotation == null) { // false alarm, implicit annotation is no conflict, but should be removed:
-								// may not be reachable, how could we have an implicit @Nullable (not via @NonNullByDefault)?
-								TypeBinding newBound = this.bound.withoutToplevelNullAnnotation();
-								this.bound = newBound;
-								wildcard.bound.resolvedType = newBound;
-							} else {
-								scope.problemReporter().contradictoryNullAnnotationsOnBounds(annotation, nullTagBits);
-							}
+		long boundNullTagBits = this.bound != null && this.bound.isValidBinding()
+				? this.bound.tagBits & TagBits.AnnotationNullMASK
+				: this.nullTagBitsFromErasedObjectBound;
+		if (boundNullTagBits != 0L) {
+			if (this.boundKind == Wildcard.SUPER) {
+				if ((boundNullTagBits & TagBits.AnnotationNullable) != 0) {
+					if (nullTagBits == 0L) {
+						nullTagBits = TagBits.AnnotationNullable;
+					} else if (wildcard != null && (nullTagBits & TagBits.AnnotationNonNull) != 0) {
+						Annotation annotation = wildcard.bound.findAnnotation(boundNullTagBits);
+						if (annotation == null) { // false alarm, implicit annotation is no conflict, but should be removed:
+							// may not be reachable, how could we have an implicit @Nullable (not via @NonNullByDefault)?
+							TypeBinding newBound = this.bound.withoutToplevelNullAnnotation();
+							this.bound = newBound;
+							wildcard.bound.resolvedType = newBound;
+						} else {
+							scope.problemReporter().contradictoryNullAnnotationsOnBounds(annotation, nullTagBits);
 						}
 					}
-				} else {
-					if ((boundNullTagBits & TagBits.AnnotationNonNull) != 0) {
-						if (nullTagBits == 0L) {
+				}
+			} else {
+				if ((boundNullTagBits & TagBits.AnnotationNonNull) != 0) {
+					if (nullTagBits == 0L) {
+						nullTagBits = TagBits.AnnotationNonNull;
+					} else if (wildcard != null && (nullTagBits & TagBits.AnnotationNullable) != 0) {
+						Annotation annotation = wildcard.bound.findAnnotation(boundNullTagBits);
+						if (annotation == null) { // false alarm, implicit annotation is no conflict, but should be removed:
+							TypeBinding newBound = this.bound.withoutToplevelNullAnnotation();
+							this.bound = newBound;
+							wildcard.bound.resolvedType = newBound;
+						} else {
+							scope.problemReporter().contradictoryNullAnnotationsOnBounds(annotation, nullTagBits);
+						}
+					}
+				}
+				if (nullTagBits == 0L && this.otherBounds != null) {
+					for (TypeBinding otherBound : this.otherBounds) {
+						if ((otherBound.tagBits & TagBits.AnnotationNonNull) != 0) { // can this happen?
 							nullTagBits = TagBits.AnnotationNonNull;
-						} else if (wildcard != null && (nullTagBits & TagBits.AnnotationNullable) != 0) {
-							Annotation annotation = wildcard.bound.findAnnotation(boundNullTagBits);
-							if (annotation == null) { // false alarm, implicit annotation is no conflict, but should be removed:
-								TypeBinding newBound = this.bound.withoutToplevelNullAnnotation();
-								this.bound = newBound;
-								wildcard.bound.resolvedType = newBound;
-							} else {
-								scope.problemReporter().contradictoryNullAnnotationsOnBounds(annotation, nullTagBits);
-							}
-						}
-					}
-					if (nullTagBits == 0L && this.otherBounds != null) {
-						for (int i = 0, length = this.otherBounds.length; i < length; i++) {
-							if ((this.otherBounds[i].tagBits & TagBits.AnnotationNonNull) != 0) { // can this happen?
-								nullTagBits = TagBits.AnnotationNonNull;
-								break;
-							}
+							break;
 						}
 					}
 				}
@@ -266,253 +265,6 @@ public class WildcardBinding extends ReferenceBinding {
 		return missingTypes;
 	}
 
-	/**
-	 * Collect the substitutes into a map for certain type variables inside the receiver type
-	 * e.g. {@code Collection<T>.collectSubstitutes(Collection<List<X>>, Map)} will populate Map with: {@code T --> List<X>}
-	 * Constraints:
-	 * <pre>{@code
-	 *   A << F   corresponds to:   F.collectSubstitutes(..., A, ..., CONSTRAINT_EXTENDS (1))
-	 *   A = F    corresponds to:   F.collectSubstitutes(..., A, ..., CONSTRAINT_EQUAL (0))
-	 *   A >> F   corresponds to:   F.collectSubstitutes(..., A, ..., CONSTRAINT_SUPER (2))
-	 * }</pre>
-	 */
-	@Override
-	public void collectSubstitutes(Scope scope, TypeBinding actualType, InferenceContext inferenceContext, int constraint) {
-
-		if ((this.tagBits & TagBits.HasTypeVariable) == 0) return;
-		if (actualType == TypeBinding.NULL || actualType.kind() == POLY_TYPE) return;
-
-		if (actualType.isCapture()) {
-			CaptureBinding capture = (CaptureBinding) actualType;
-			actualType = capture.wildcard;
-			// this method should only be called in 1.7- inference, hence we don't expect to see CaptureBinding18 here.
-		}
-
-		switch (constraint) {
-			case TypeConstants.CONSTRAINT_EXTENDS : // A << F
-				switch (this.boundKind) {
-					case Wildcard.UNBOUND: // F={?}
-//						switch (actualType.kind()) {
-//						case Binding.WILDCARD_TYPE :
-//							WildcardBinding actualWildcard = (WildcardBinding) actualType;
-//							switch(actualWildcard.kind) {
-//								case Wildcard.UNBOUND: // A={?} << F={?}  --> 0
-//									break;
-//								case Wildcard.EXTENDS: // A={? extends V} << F={?} ---> 0
-//									break;
-//								case Wildcard.SUPER: // A={? super V} << F={?} ---> 0
-//									break;
-//							}
-//							break;
-//						case Binding.INTERSECTION_TYPE :// A={? extends V1&...&Vn} << F={?} ---> 0
-//							break;
-//						default :// A=V << F={?} ---> 0
-//							break;
-//						}
-						break;
-					case Wildcard.EXTENDS: // F={? extends U}
-						switch(actualType.kind()) {
-							case Binding.WILDCARD_TYPE :
-								WildcardBinding actualWildcard = (WildcardBinding) actualType;
-								switch(actualWildcard.boundKind) {
-									case Wildcard.UNBOUND: // A={?} << F={? extends U}  --> 0
-										break;
-									case Wildcard.EXTENDS: // A={? extends V} << F={? extends U} ---> V << U
-										this.bound.collectSubstitutes(scope, actualWildcard.bound, inferenceContext, TypeConstants.CONSTRAINT_EXTENDS);
-										break;
-									case Wildcard.SUPER: // A={? super V} << F={? extends U} ---> 0
-										break;
-								}
-								break;
-							case Binding.INTERSECTION_TYPE : // A={? extends V1&...&Vn} << F={? extends U} ---> V1 << U, ..., Vn << U
-								WildcardBinding actualIntersection = (WildcardBinding) actualType;
-								this.bound.collectSubstitutes(scope, actualIntersection.bound, inferenceContext, TypeConstants.CONSTRAINT_EXTENDS);
-					        	for (int i = 0, length = actualIntersection.otherBounds.length; i < length; i++) {
-									this.bound.collectSubstitutes(scope, actualIntersection.otherBounds[i], inferenceContext, TypeConstants.CONSTRAINT_EXTENDS);
-					        	}
-								break;
-							default : // A=V << F={? extends U} ---> V << U
-								this.bound.collectSubstitutes(scope, actualType, inferenceContext, TypeConstants.CONSTRAINT_EXTENDS);
-								break;
-						}
-						break;
-					case Wildcard.SUPER: // F={? super U}
-						switch (actualType.kind()) {
-							case Binding.WILDCARD_TYPE :
-								WildcardBinding actualWildcard = (WildcardBinding) actualType;
-								switch(actualWildcard.boundKind) {
-									case Wildcard.UNBOUND: // A={?} << F={? super U}  --> 0
-										break;
-									case Wildcard.EXTENDS: // A={? extends V} << F={? super U} ---> 0
-										break;
-									case Wildcard.SUPER: // A={? super V} << F={? super U} ---> 0
-										this.bound.collectSubstitutes(scope, actualWildcard.bound, inferenceContext, TypeConstants.CONSTRAINT_SUPER);
-							        	for (int i = 0, length = actualWildcard.otherBounds == null ? 0 : actualWildcard.otherBounds.length; i < length; i++) {
-											this.bound.collectSubstitutes(scope, actualWildcard.otherBounds[i], inferenceContext, TypeConstants.CONSTRAINT_SUPER);
-							        	}
-										break;
-								}
-								break;
-							case Binding.INTERSECTION_TYPE : // A={? extends V1&...&Vn} << F={? super U} ---> 0
-								break;
-							default :// A=V << F={? super U} ---> V >> U
-								this.bound.collectSubstitutes(scope, actualType, inferenceContext, TypeConstants.CONSTRAINT_SUPER);
-								break;
-						}
-						break;
-				}
-				break;
-			case TypeConstants.CONSTRAINT_EQUAL : // A == F
-				switch (this.boundKind) {
-					case Wildcard.UNBOUND: // F={?}
-//						switch (actualType.kind()) {
-//						case Binding.WILDCARD_TYPE :
-//							WildcardBinding actualWildcard = (WildcardBinding) actualType;
-//							switch(actualWildcard.kind) {
-//								case Wildcard.UNBOUND: // A={?} == F={?}  --> 0
-//									break;
-//								case Wildcard.EXTENDS: // A={? extends V} == F={?} ---> 0
-//									break;
-//								case Wildcard.SUPER: // A={? super V} == F={?} ---> 0
-//									break;
-//							}
-//							break;
-//						case Binding.INTERSECTION_TYPE :// A={? extends V1&...&Vn} == F={?} ---> 0
-//							break;
-//						default :// A=V == F={?} ---> 0
-//							break;
-//						}
-						break;
-					case Wildcard.EXTENDS: // F={? extends U}
-						switch (actualType.kind()) {
-							case Binding.WILDCARD_TYPE :
-								WildcardBinding actualWildcard = (WildcardBinding) actualType;
-								switch(actualWildcard.boundKind) {
-									case Wildcard.UNBOUND: // A={?} == F={? extends U}  --> 0
-										break;
-									case Wildcard.EXTENDS: // A={? extends V} == F={? extends U} ---> V == U
-										this.bound.collectSubstitutes(scope, actualWildcard.bound, inferenceContext, TypeConstants.CONSTRAINT_EQUAL);
-							        	for (int i = 0, length = actualWildcard.otherBounds == null ? 0 : actualWildcard.otherBounds.length; i < length; i++) {
-											this.bound.collectSubstitutes(scope, actualWildcard.otherBounds[i], inferenceContext, TypeConstants.CONSTRAINT_EQUAL);
-							        	}
-										break;
-									case Wildcard.SUPER: // A={? super V} == F={? extends U} ---> 0
-										break;
-								}
-								break;
-							case Binding.INTERSECTION_TYPE : // A={? extends V1&...&Vn} == F={? extends U} ---> V1 == U, ..., Vn == U
-								WildcardBinding actuaIntersection = (WildcardBinding) actualType;
-								this.bound.collectSubstitutes(scope, actuaIntersection.bound, inferenceContext, TypeConstants.CONSTRAINT_EQUAL);
-					        	for (int i = 0, length = actuaIntersection.otherBounds == null ? 0 : actuaIntersection.otherBounds.length; i < length; i++) {
-									this.bound.collectSubstitutes(scope, actuaIntersection.otherBounds[i], inferenceContext, TypeConstants.CONSTRAINT_EQUAL);
-					        	}
-								break;
-							default : // A=V == F={? extends U} ---> 0
-								break;
-						}
-						break;
-					case Wildcard.SUPER: // F={? super U}
-						switch (actualType.kind()) {
-							case Binding.WILDCARD_TYPE :
-								WildcardBinding actualWildcard = (WildcardBinding) actualType;
-								switch(actualWildcard.boundKind) {
-									case Wildcard.UNBOUND: // A={?} == F={? super U}  --> 0
-										break;
-									case Wildcard.EXTENDS: // A={? extends V} == F={? super U} ---> 0
-										break;
-									case Wildcard.SUPER: // A={? super V} == F={? super U} ---> 0
-										this.bound.collectSubstitutes(scope, actualWildcard.bound, inferenceContext, TypeConstants.CONSTRAINT_EQUAL);
-							        	for (int i = 0, length = actualWildcard.otherBounds == null ? 0 : actualWildcard.otherBounds.length; i < length; i++) {
-											this.bound.collectSubstitutes(scope, actualWildcard.otherBounds[i], inferenceContext, TypeConstants.CONSTRAINT_EQUAL);
-							        	}
-							        	break;
-								}
-								break;
-							case Binding.INTERSECTION_TYPE :  // A={? extends V1&...&Vn} == F={? super U} ---> 0
-								break;
-							default : // A=V == F={? super U} ---> 0
-								break;
-						}
-						break;
-				}
-				break;
-			case TypeConstants.CONSTRAINT_SUPER : // A >> F
-				switch (this.boundKind) {
-					case Wildcard.UNBOUND: // F={?}
-//						switch (actualType.kind()) {
-//						case Binding.WILDCARD_TYPE :
-//							WildcardBinding actualWildcard = (WildcardBinding) actualType;
-//							switch(actualWildcard.kind) {
-//								case Wildcard.UNBOUND: // A={?} >> F={?}  --> 0
-//									break;
-//								case Wildcard.EXTENDS: // A={? extends V} >> F={?} ---> 0
-//									break;
-//								case Wildcard.SUPER: // A={? super V} >> F={?} ---> 0
-//									break;
-//							}
-//							break;
-//						case Binding.INTERSECTION_TYPE :// A={? extends V1&...&Vn} >> F={?} ---> 0
-//							break;
-//						default :// A=V >> F={?} ---> 0
-//							break;
-//						}
-						break;
-					case Wildcard.EXTENDS: // F={? extends U}
-						switch (actualType.kind()) {
-							case Binding.WILDCARD_TYPE :
-								WildcardBinding actualWildcard = (WildcardBinding) actualType;
-								switch(actualWildcard.boundKind) {
-									case Wildcard.UNBOUND: // A={?} >> F={? extends U}  --> 0
-										break;
-									case Wildcard.EXTENDS: // A={? extends V} >> F={? extends U} ---> V >> U
-										this.bound.collectSubstitutes(scope, actualWildcard.bound, inferenceContext, TypeConstants.CONSTRAINT_SUPER);
-							        	for (int i = 0, length = actualWildcard.otherBounds == null ? 0 : actualWildcard.otherBounds.length; i < length; i++) {
-											this.bound.collectSubstitutes(scope, actualWildcard.otherBounds[i], inferenceContext, TypeConstants.CONSTRAINT_SUPER);
-							        	}
-										break;
-									case Wildcard.SUPER: // A={? super V} >> F={? extends U} ---> 0
-										break;
-								}
-								break;
-							case Binding.INTERSECTION_TYPE : // A={? extends V1&...&Vn} >> F={? extends U} ---> V1 >> U, ..., Vn >> U
-								WildcardBinding actualIntersection = (WildcardBinding) actualType;
-								this.bound.collectSubstitutes(scope, actualIntersection.bound, inferenceContext, TypeConstants.CONSTRAINT_SUPER);
-					        	for (int i = 0, length = actualIntersection.otherBounds == null ? 0 : actualIntersection.otherBounds.length; i < length; i++) {
-									this.bound.collectSubstitutes(scope, actualIntersection.otherBounds[i], inferenceContext, TypeConstants.CONSTRAINT_SUPER);
-					        	}
-								break;
-							default : // A=V == F={? extends U} ---> 0
-								break;
-						}
-						break;
-					case Wildcard.SUPER: // F={? super U}
-						switch (actualType.kind()) {
-							case Binding.WILDCARD_TYPE :
-								WildcardBinding actualWildcard = (WildcardBinding) actualType;
-								switch(actualWildcard.boundKind) {
-									case Wildcard.UNBOUND: // A={?} >> F={? super U}  --> 0
-										break;
-									case Wildcard.EXTENDS: // A={? extends V} >> F={? super U} ---> 0
-										break;
-									case Wildcard.SUPER: // A={? super V} >> F={? super U} ---> V >> U
-										this.bound.collectSubstitutes(scope, actualWildcard.bound, inferenceContext, TypeConstants.CONSTRAINT_SUPER);
-							        	for (int i = 0, length = actualWildcard.otherBounds == null ? 0 : actualWildcard.otherBounds.length; i < length; i++) {
-											this.bound.collectSubstitutes(scope, actualWildcard.otherBounds[i], inferenceContext, TypeConstants.CONSTRAINT_SUPER);
-							        	}
-							        	break;
-								}
-								break;
-							case Binding.INTERSECTION_TYPE :  // A={? extends V1&...&Vn} >> F={? super U} ---> 0
-								break;
-							default : // A=V >> F={? super U} ---> 0
-								break;
-						}
-						break;
-				}
-				break;
-		}
-	}
-
 	/*
 	 * genericTypeKey {rank}*|+|- [boundKey]
 	 * p.X<T> { X<?> ... } --> Lp/X<TT;>;{0}*
@@ -549,7 +301,9 @@ public class WildcardBinding extends ReferenceBinding {
 
 	@Override
 	public TypeBinding clone(TypeBinding immaterial) {
-		return new WildcardBinding(this.genericType, this.rank, this.bound, this.otherBounds, this.boundKind, this.environment);
+		WildcardBinding clone = new WildcardBinding(this.genericType, this.rank, this.bound, this.otherBounds, this.boundKind, this.environment);
+		clone.nullTagBitsFromErasedObjectBound = this.nullTagBitsFromErasedObjectBound;
+		return clone;
 	}
 
 	@Override
@@ -567,8 +321,8 @@ public class WildcardBinding extends ReferenceBinding {
             	if (this.otherBounds == null)
                 	return buffer.append(CharOperation.concat(TypeConstants.WILDCARD_NAME, TypeConstants.WILDCARD_EXTENDS, this.bound.annotatedDebugName().toCharArray())).toString();
             	buffer.append(this.bound.annotatedDebugName());
-            	for (int i = 0, length = this.otherBounds.length; i < length; i++) {
-            		buffer.append(" & ").append(this.otherBounds[i].annotatedDebugName()); //$NON-NLS-1$
+            	for (TypeBinding otherBound : this.otherBounds) {
+            		buffer.append(" & ").append(otherBound.annotatedDebugName()); //$NON-NLS-1$
             	}
             	return buffer.toString();
 			default: // SUPER
@@ -629,9 +383,9 @@ public class WildcardBinding extends ReferenceBinding {
 			if (this.superclass != null && this.superclass.hasTypeBit(~TypeIds.BitUninitialized))
 				this.typeBits |= (this.superclass.typeBits & TypeIds.InheritableBits);
 			if (this.superInterfaces != null)
-				for (int i = 0, l = this.superInterfaces.length; i < l; i++)
-					if (this.superInterfaces[i].hasTypeBit(~TypeIds.BitUninitialized))
-						this.typeBits |= (this.superInterfaces[i].typeBits & TypeIds.InheritableBits);
+				for (ReferenceBinding superInterface : this.superInterfaces)
+					if (superInterface.hasTypeBit(~TypeIds.BitUninitialized))
+						this.typeBits |= (superInterface.typeBits & TypeIds.InheritableBits);
 		}
 		return (this.typeBits & bit) != 0;
 	}
@@ -648,8 +402,7 @@ public class WildcardBinding extends ReferenceBinding {
 					TagBits.HasNullTypeAnnotation | TagBits.HasCapturedWildcard);
 		}
 		if (someOtherBounds != null) {
-			for (int i = 0, max = someOtherBounds.length; i < max; i++) {
-				TypeBinding someOtherBound = someOtherBounds[i];
+			for (TypeBinding someOtherBound : someOtherBounds) {
 				this.tagBits |= someOtherBound.tagBits & (TagBits.ContainsNestedTypeReferences | TagBits.HasNullTypeAnnotation | TagBits.HasCapturedWildcard);
 			}
 		}
@@ -721,8 +474,8 @@ public class WildcardBinding extends ReferenceBinding {
 			if (this.superclass != null && !this.superclass.isProperType(admitCapture18))
 				return false;
 			if (this.superInterfaces != null)
-				for (int i = 0, l = this.superInterfaces.length; i < l; i++)
-					if (!this.superInterfaces[i].isProperType(admitCapture18))
+				for (ReferenceBinding superInterface : this.superInterfaces)
+					if (!superInterface.isProperType(admitCapture18))
 						return false;
 			return true;
 		} finally {
@@ -788,8 +541,8 @@ public class WildcardBinding extends ReferenceBinding {
 	                return CharOperation.concat(TypeConstants.WILDCARD_NAME, TypeConstants.WILDCARD_EXTENDS, this.bound.readableName());
             	StringBuilder buffer = new StringBuilder(10);
             	buffer.append(this.bound.readableName());
-            	for (int i = 0, length = this.otherBounds.length; i < length; i++) {
-            		buffer.append('&').append(this.otherBounds[i].readableName());
+            	for (TypeBinding otherBound : this.otherBounds) {
+            		buffer.append('&').append(otherBound.readableName());
             	}
             	int length;
 				char[] result = new char[length = buffer.length()];
@@ -814,8 +567,8 @@ public class WildcardBinding extends ReferenceBinding {
             		buffer.append(this.bound.nullAnnotatedReadableName(options, shortNames));
             	} else {
 	            	buffer.append(this.bound.nullAnnotatedReadableName(options, shortNames));
-	            	for (int i = 0, length = this.otherBounds.length; i < length; i++) {
-	            		buffer.append('&').append(this.otherBounds[i].nullAnnotatedReadableName(options, shortNames));
+	            	for (TypeBinding otherBound : this.otherBounds) {
+	            		buffer.append('&').append(otherBound.nullAnnotatedReadableName(options, shortNames));
 	            	}
             	}
             	break;
@@ -869,8 +622,8 @@ public class WildcardBinding extends ReferenceBinding {
 	                return CharOperation.concat(TypeConstants.WILDCARD_NAME, TypeConstants.WILDCARD_EXTENDS, this.bound.shortReadableName());
             	StringBuilder buffer = new StringBuilder(10);
             	buffer.append(this.bound.shortReadableName());
-            	for (int i = 0, length = this.otherBounds.length; i < length; i++) {
-            		buffer.append('&').append(this.otherBounds[i].shortReadableName());
+            	for (TypeBinding otherBound : this.otherBounds) {
+            		buffer.append('&').append(otherBound.shortReadableName());
             	}
             	int length;
 				char[] result = new char[length = buffer.length()];
@@ -995,14 +748,33 @@ public class WildcardBinding extends ReferenceBinding {
             	if (this.otherBounds == null)
                 	return new String(CharOperation.concat(TypeConstants.WILDCARD_NAME, TypeConstants.WILDCARD_EXTENDS, this.bound.debugName().toCharArray()));
             	StringBuilder buffer = new StringBuilder(this.bound.debugName());
-            	for (int i = 0, length = this.otherBounds.length; i < length; i++) {
-            		buffer.append('&').append(this.otherBounds[i].debugName());
+            	for (TypeBinding otherBound : this.otherBounds) {
+            		buffer.append('&').append(otherBound.debugName());
             	}
             	return buffer.toString();
 			default: // SUPER
 			    return new String(CharOperation.concat(TypeConstants.WILDCARD_NAME, TypeConstants.WILDCARD_SUPER, this.bound.debugName().toCharArray()));
         }
 	}
+
+	@Override
+	public int typeArgumentDepth() {
+		int max = 0;
+		if (enterRecursiveFunction()) {
+			try {
+				if (this.bound != null)
+					max = this.bound.typeArgumentDepth();
+				if (this.otherBounds != null) {
+					for (TypeBinding otherBound : this.otherBounds)
+						max = Math.max(max, otherBound.typeArgumentDepth());
+				}
+			} finally {
+				exitRecursiveFunction();
+			}
+		}
+		return max;
+	}
+
 	/**
 	 * Returns associated type variable, or null in case of inconsistency
 	 */
@@ -1044,8 +816,8 @@ public class WildcardBinding extends ReferenceBinding {
 		if (this.bound != null)
 			this.bound.collectInferenceVariables(variables);
 		if (this.otherBounds != null)
-			for (int i = 0, length = this.otherBounds.length; i < length; i++)
-				this.otherBounds[i].collectInferenceVariables(variables);
+			for (TypeBinding otherBound : this.otherBounds)
+				otherBound.collectInferenceVariables(variables);
 	}
 	@Override
 	public boolean mentionsAny(TypeBinding[] parameters, int idx) {
@@ -1058,8 +830,8 @@ public class WildcardBinding extends ReferenceBinding {
 			if (this.bound != null && 	this.bound.mentionsAny(parameters, -1))
 				return true;
 			if (this.otherBounds != null) {
-				for (int i = 0, length = this.otherBounds.length; i < length; i++)
-					if (this.otherBounds[i].mentionsAny(parameters, -1))
+				for (TypeBinding otherBound : this.otherBounds)
+					if (otherBound.mentionsAny(parameters, -1))
 						return true;
 			}
 		} finally {
@@ -1081,8 +853,8 @@ public class WildcardBinding extends ReferenceBinding {
 				if (this.bound != null)
 					this.tagBits |= this.bound.updateTagBits();
 				if (this.otherBounds != null) {
-					for (int i = 0, length = this.otherBounds.length; i < length; i++)
-						this.tagBits |= this.otherBounds[i].updateTagBits();
+					for (TypeBinding otherBound : this.otherBounds)
+						this.tagBits |= otherBound.updateTagBits();
 				}
 			} finally {
 				this.inRecursiveFunction = false;
@@ -1111,5 +883,11 @@ public class WildcardBinding extends ReferenceBinding {
 		if (annots == null)
 			return type;
 		return this.environment.createAnnotatedType(type, annots);
+	}
+
+	public boolean hasNullTagBits(long nullTagBits) {
+		if (nullTagBits == this.nullTagBitsFromErasedObjectBound)
+			return true;
+		return (this.tagBits & TagBits.AnnotationNullMASK) == nullTagBits;
 	}
 }

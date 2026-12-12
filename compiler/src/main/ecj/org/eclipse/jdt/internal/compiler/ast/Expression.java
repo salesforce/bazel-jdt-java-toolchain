@@ -34,36 +34,16 @@
  *******************************************************************************/
 package org.eclipse.jdt.internal.compiler.ast;
 
-import java.util.ArrayList;
 import java.util.List;
-
 import org.eclipse.jdt.core.compiler.CharOperation;
 import org.eclipse.jdt.internal.compiler.ASTVisitor;
-import org.eclipse.jdt.internal.compiler.classfmt.ClassFileConstants;
 import org.eclipse.jdt.internal.compiler.codegen.BranchLabel;
 import org.eclipse.jdt.internal.compiler.codegen.CodeStream;
 import org.eclipse.jdt.internal.compiler.flow.FlowContext;
 import org.eclipse.jdt.internal.compiler.flow.FlowInfo;
 import org.eclipse.jdt.internal.compiler.impl.Constant;
 import org.eclipse.jdt.internal.compiler.impl.ReferenceContext;
-import org.eclipse.jdt.internal.compiler.lookup.ArrayBinding;
-import org.eclipse.jdt.internal.compiler.lookup.BaseTypeBinding;
-import org.eclipse.jdt.internal.compiler.lookup.Binding;
-import org.eclipse.jdt.internal.compiler.lookup.BlockScope;
-import org.eclipse.jdt.internal.compiler.lookup.ClassScope;
-import org.eclipse.jdt.internal.compiler.lookup.FieldBinding;
-import org.eclipse.jdt.internal.compiler.lookup.InferenceContext18;
-import org.eclipse.jdt.internal.compiler.lookup.LocalVariableBinding;
-import org.eclipse.jdt.internal.compiler.lookup.MethodBinding;
-import org.eclipse.jdt.internal.compiler.lookup.ReferenceBinding;
-import org.eclipse.jdt.internal.compiler.lookup.Scope;
-import org.eclipse.jdt.internal.compiler.lookup.TagBits;
-import org.eclipse.jdt.internal.compiler.lookup.TypeBinding;
-import org.eclipse.jdt.internal.compiler.lookup.TypeConstants;
-import org.eclipse.jdt.internal.compiler.lookup.TypeIds;
-import org.eclipse.jdt.internal.compiler.lookup.TypeVariableBinding;
-import org.eclipse.jdt.internal.compiler.lookup.VariableBinding;
-import org.eclipse.jdt.internal.compiler.lookup.WildcardBinding;
+import org.eclipse.jdt.internal.compiler.lookup.*;
 import org.eclipse.jdt.internal.compiler.problem.ShouldNotImplement;
 import org.eclipse.jdt.internal.compiler.util.Messages;
 
@@ -81,7 +61,6 @@ public abstract class Expression extends Statement {
 	public TypeBinding resolvedType;
 
 	public static Expression [] NO_EXPRESSIONS = new Expression[0];
-
 
 public static final boolean isConstantValueRepresentable(Constant constant, int constantTypeID, int targetTypeID) {
 	//true if there is no loss of precision while casting.
@@ -263,6 +242,10 @@ protected void updateFlowOnBooleanResult(FlowInfo flowInfo, boolean result) {
 	// nop
 }
 
+public boolean hasSideEffects() {
+	return (this.constant == Constant.NotAConstant || (this.implicitConversion & TypeIds.BOXING) != 0) && !(this instanceof NullLiteral);
+}
+
 /**
  * Returns false if cast is not legal.
  */
@@ -278,9 +261,6 @@ public final boolean checkCastTypesCompatibility(Scope scope, TypeBinding castTy
 
 	// identity conversion cannot be performed upfront, due to side-effects
 	// like constant propagation
-	boolean use15specifics = scope.compilerOptions().sourceLevel >= ClassFileConstants.JDK1_5;
-	boolean use17specifics = scope.compilerOptions().sourceLevel >= ClassFileConstants.JDK1_7;
-	useAutoBoxing &= use15specifics;
 	if (castType.isBaseType()) {
 		if (expressionType.isBaseType()) {
 			if (TypeBinding.equalsEquals(expressionType, castType)) {
@@ -303,7 +283,7 @@ public final boolean checkCastTypesCompatibility(Scope scope, TypeBinding castTy
 				return true;
 
 			}
-		} else if (useAutoBoxing && use17specifics && castType.isPrimitiveType() && expressionType instanceof ReferenceBinding &&
+		} else if (useAutoBoxing && castType.isPrimitiveType() && expressionType instanceof ReferenceBinding &&
 				!expressionType.isBoxedPrimitiveType() && checkCastTypesCompatibility(scope, scope.boxing(castType), expressionType, expression, useAutoBoxing)) {
 			// cast from any reference type (other than boxing types) to base type allowed from 1.7, see JLS $5.5
 			// by our own interpretation (in accordance with javac) we reject arays, though.
@@ -323,8 +303,8 @@ public final boolean checkCastTypesCompatibility(Scope scope, TypeBinding castTy
 
 	if (castType.isIntersectionType18()) {
 		ReferenceBinding [] intersectingTypes = castType.getIntersectingTypes();
-		for (int i = 0, length = intersectingTypes.length; i < length; i++) {
-			if (!checkCastTypesCompatibility(scope, intersectingTypes[i], expressionType, expression, useAutoBoxing))
+		for (ReferenceBinding intersectingType : intersectingTypes) {
+			if (!checkCastTypesCompatibility(scope, intersectingType, expressionType, expression, useAutoBoxing))
 				return false;
 		}
 		return true;
@@ -418,8 +398,8 @@ public final boolean checkCastTypesCompatibility(Scope scope, TypeBinding castTy
 			return checkCastTypesCompatibility(scope, castType, bound, expression, useAutoBoxing);
 		case Binding.INTERSECTION_TYPE18:
 			ReferenceBinding [] intersectingTypes = expressionType.getIntersectingTypes();
-			for (int i = 0, length = intersectingTypes.length; i < length; i++) {
-				if (checkCastTypesCompatibility(scope, castType, intersectingTypes[i], expression, useAutoBoxing))
+			for (ReferenceBinding intersectingType : intersectingTypes) {
+				if (checkCastTypesCompatibility(scope, castType, intersectingType, expression, useAutoBoxing))
 					return true;
 			}
 			return false;
@@ -463,34 +443,12 @@ public final boolean checkCastTypesCompatibility(Scope scope, TypeBinding castTy
 							if (match != null) {
 								return checkUnsafeCast(scope, castType, interfaceType, match, true);
 							}
-							if (use15specifics) {
-								checkUnsafeCast(scope, castType, expressionType, null /*no match*/, true);
-								// ensure there is no collision between both interfaces: i.e. I1 extends List<String>, I2 extends List<Object>
-								if (scope.compilerOptions().complianceLevel < ClassFileConstants.JDK1_7) {
-									if (interfaceType.hasIncompatibleSuperType((ReferenceBinding) castType)) {
-										return false;
-									}
-								} else if (!castType.isRawType() && interfaceType.hasIncompatibleSuperType((ReferenceBinding) castType)) {
-									return false;
-								}
-							} else {
-								// pre1.5 semantics - no covariance allowed (even if 1.5 compliant, but 1.4 source)
-								// look at original methods rather than the parameterized variants at 1.4 to detect
-								// covariance. Otherwise when confronted with one raw type and one parameterized type,
-								// we could mistakenly detect covariance and scream foul. See https://bugs.eclipse.org/bugs/show_bug.cgi?id=332744
-								MethodBinding[] castTypeMethods = getAllOriginalInheritedMethods((ReferenceBinding) castType);
-								MethodBinding[] expressionTypeMethods = getAllOriginalInheritedMethods((ReferenceBinding) expressionType);
-								int exprMethodsLength = expressionTypeMethods.length;
-								for (int i = 0, castMethodsLength = castTypeMethods.length; i < castMethodsLength; i++) {
-									for (int j = 0; j < exprMethodsLength; j++) {
-										if ((TypeBinding.notEquals(castTypeMethods[i].returnType, expressionTypeMethods[j].returnType))
-												&& (CharOperation.equals(castTypeMethods[i].selector, expressionTypeMethods[j].selector))
-												&& castTypeMethods[i].areParametersEqual(expressionTypeMethods[j])) {
-											return false;
-
-										}
-									}
-								}
+							if (((ReferenceBinding) castType).isDisjointFrom(interfaceType))
+								return false;
+							checkUnsafeCast(scope, castType, expressionType, null /*no match*/, true);
+							// ensure there is no collision between both interfaces: i.e. I1 extends List<String>, I2 extends List<Object>
+							if (!castType.isRawType() && interfaceType.hasIncompatibleSuperType((ReferenceBinding) castType)) {
+								return false;
 							}
 							return true;
 						} else {
@@ -509,16 +467,13 @@ public final boolean checkCastTypesCompatibility(Scope scope, TypeBinding castTy
 								// no subclass for castType, thus compile-time check is invalid
 								return false;
 							}
-							if (use15specifics) {
-								checkUnsafeCast(scope, castType, expressionType, null /*no match*/, true);
-								// ensure there is no collision between both interfaces: i.e. I1 extends List<String>, I2 extends List<Object>
-								if (scope.compilerOptions().complianceLevel < ClassFileConstants.JDK1_7) {
-									if (((ReferenceBinding)castType).hasIncompatibleSuperType((ReferenceBinding) expressionType)) {
-										return false;
-									}
-								} else if (!castType.isRawType() && ((ReferenceBinding)castType).hasIncompatibleSuperType((ReferenceBinding) expressionType)) {
-									return false;
-								}
+							if (((ReferenceBinding) castType).isDisjointFrom((ReferenceBinding) expressionType)) {
+								return false;
+							}
+							checkUnsafeCast(scope, castType, expressionType, null /*no match*/, true);
+							// ensure there is no collision between both interfaces: i.e. I1 extends List<String>, I2 extends List<Object>
+							if (!castType.isRawType() && ((ReferenceBinding)castType).hasIncompatibleSuperType((ReferenceBinding) expressionType)) {
+								return false;
 							}
 							return true;
 						}
@@ -528,7 +483,7 @@ public final boolean checkCastTypesCompatibility(Scope scope, TypeBinding castTy
 					case Binding.ARRAY_TYPE :
 						// ( ARRAY ) CLASS
 						if (expressionType.id == TypeIds.T_JavaLangObject) { // potential runtime error
-							if (use15specifics) checkUnsafeCast(scope, castType, expressionType, expressionType, true);
+							checkUnsafeCast(scope, castType, expressionType, expressionType, true);
 							tagAsNeedCheckCast();
 							return true;
 						}
@@ -564,16 +519,13 @@ public final boolean checkCastTypesCompatibility(Scope scope, TypeBinding castTy
 							if (match != null) {
 								return checkUnsafeCast(scope, castType, expressionType, match, true);
 							}
-							if (use15specifics) {
-								checkUnsafeCast(scope, castType, expressionType, null /*no match*/, true);
-								// ensure there is no collision between both interfaces: i.e. I1 extends List<String>, I2 extends List<Object>
-								if (scope.compilerOptions().complianceLevel < ClassFileConstants.JDK1_7) {
-									if (refExprType.hasIncompatibleSuperType((ReferenceBinding) castType)) {
-										return false;
-									}
-								} else if (!castType.isRawType() && refExprType.hasIncompatibleSuperType((ReferenceBinding) castType)) {
-									return false;
-								}
+							if (refExprType.isDisjointFrom((ReferenceBinding) castType)) {
+								return false;
+							}
+							checkUnsafeCast(scope, castType, expressionType, null /*no match*/, true);
+							// ensure there is no collision between both interfaces: i.e. I1 extends List<String>, I2 extends List<Object>
+							if (!castType.isRawType() && refExprType.hasIncompatibleSuperType((ReferenceBinding) castType)) {
+								return false;
 							}
 							return true;
 						} else {
@@ -678,6 +630,9 @@ public boolean checkUnsafeCast(Scope scope, TypeBinding castType, TypeBinding ex
 /**
  * Base types need that the widening is explicitly done by the compiler using some bytecode like i2f.
  * Also check unsafe type operations.
+ * @param scope a scope
+ * @param runtimeType this is the type <strong>required</strong> at runtime
+ * @param compileTimeType this is what the compiler knows about the provided value
  */
 public void computeConversion(Scope scope, TypeBinding runtimeType, TypeBinding compileTimeType) {
 	if (runtimeType == null || compileTimeType == null)
@@ -781,12 +736,6 @@ public void generateCode(BlockScope currentScope, CodeStream codeStream, boolean
 		// actual non-constant code generation
 		throw new ShouldNotImplement(Messages.ast_missingCode);
 	}
-}
-public void addPatternVariables(BlockScope scope, CodeStream codeStream) {
-	// Nothing by default
-}
-public LocalDeclaration getPatternVariable() {
-	return null;
 }
 
 /**
@@ -894,24 +843,20 @@ public void generateOptimizedStringConcatenationCreation(BlockScope blockScope, 
 	codeStream.invokeStringConcatenationStringConstructor();
 }
 private void addArgumentToRecipe(BlockScope blockScope, CodeStream codeStream, StringBuilder recipe, TypeBinding argType, List<TypeBinding> args) {
-	recipe.append(STRING_CONCAT_MARKER_1);
+	recipe.append(STRING_CONCAT_FACTORY_TAG_ARG);
 	args.add(argType);
 	if (args.size() > 190) {
-		// StringConcatFactory#makeConcatWithConstants() can take only 200 arguments
-		// Commit whatever we have accumulated so far
-		// Get the result pushed to the stack and to be used as an operand
-		// for the subsequent concat operation
+		// StringConcatFactory#makeConcatWithConstants() can take only 200 arguments. Commit whatever we have accumulated so far
+		// Get the intermediate result pushed to the stack and to be used as an operand for the subsequent concat operation
 		codeStream.invokeDynamicForStringConcat(recipe, args);
 		// Clear the arguments for the next batch
 		args.clear();
 		recipe.delete(0, recipe.length());
-		recipe.append(TypeConstants.STRING_CONCAT_MARKER_1);
+		recipe.append(TypeConstants.STRING_CONCAT_FACTORY_TAG_ARG);
 		args.add(blockScope.getJavaLangString());
-		// We popped 190 and adding 1 for the invokeDynamic
-		codeStream.stackDepth -= 189;
 	}
 }
-public void buildStringForConcatation(BlockScope blockScope, CodeStream codeStream, int typeID, StringBuilder recipe, List<TypeBinding> argTypes) {
+public void buildStringForConcatenation(BlockScope blockScope, CodeStream codeStream, int typeID, StringBuilder recipe, List<TypeBinding> argTypes) {
 	if (this.constant == Constant.NotAConstant) {
 		switch (typeID) {
 			case T_JavaLangString :
@@ -938,32 +883,13 @@ public void buildStringForConcatation(BlockScope blockScope, CodeStream codeStre
 		}
 	} else {
 		// StringLiteral and CharLiteral may contain special characters
-		if (this.constant.stringValue().indexOf('\u0001') != -1 || this.constant.stringValue().indexOf('\u0002') != -1) {
-			codeStream.ldc(this.constant.stringValue());
+		final String stringValue = this.constant.stringValue();
+		if (stringValue.indexOf(TypeConstants.STRING_CONCAT_FACTORY_TAG_ARG) != -1 || stringValue.indexOf(TypeConstants.STRING_CONCAT_FACTORY_TAG_CONST) != -1) {
+			codeStream.ldc(stringValue);
 			addArgumentToRecipe(blockScope, codeStream, recipe, blockScope.getJavaLangString(), argTypes);
 		} else {
-			recipe.append(this.constant.stringValue());
+			recipe.append(stringValue);
 		}
-	}
-}
-private MethodBinding[] getAllOriginalInheritedMethods(ReferenceBinding binding) {
-	ArrayList<MethodBinding> collector = new ArrayList<>();
-	getAllInheritedMethods0(binding, collector);
-	for (int i = 0, len = collector.size(); i < len; i++) {
-		collector.set(i, collector.get(i).original());
-	}
-	return collector.toArray(new MethodBinding[collector.size()]);
-}
-
-private void getAllInheritedMethods0(ReferenceBinding binding, ArrayList<MethodBinding> collector) {
-	if (!binding.isInterface()) return;
-	MethodBinding[] methodBindings = binding.methods();
-	for (int i = 0, max = methodBindings.length; i < max; i++) {
-		collector.add(methodBindings[i]);
-	}
-	ReferenceBinding[] superInterfaces = binding.superInterfaces();
-	for (int i = 0, max = superInterfaces.length; i < max; i++) {
-		getAllInheritedMethods0(superInterfaces[i], collector);
 	}
 }
 
@@ -1116,6 +1042,10 @@ public StringBuilder print(int indent, StringBuilder output) {
 
 public abstract StringBuilder printExpression(int indent, StringBuilder output);
 
+public StringBuilder printExpression(int tab, StringBuilder output, boolean makeShort) {
+	return printExpression(tab, output);
+}
+
 @Override
 public StringBuilder printStatement(int indent, StringBuilder output) {
 	return print(indent, output).append(";"); //$NON-NLS-1$
@@ -1126,10 +1056,6 @@ public void resolve(BlockScope scope) {
 	// drops the returning expression's type whatever the type is.
 	this.resolveType(scope);
 	return;
-}
-@Override
-public TypeBinding resolveExpressionType(BlockScope scope) {
-	return resolveType(scope);
 }
 
 public TypeBinding resolveTypeWithBindings(LocalVariableBinding[] bindings, BlockScope scope) {
@@ -1189,7 +1115,7 @@ public TypeBinding resolveTypeExpecting(BlockScope scope, TypeBinding expectedTy
 	return expressionType;
 }
 
-public Expression resolveExpressionExpecting(TypeBinding targetType, Scope scope, InferenceContext18 context) {
+public Expression resolveExpressionExpecting(TypeBinding targetType, Scope scope) {
 	return this; // subclasses should implement for a better resolved expression if required.
 }
 
@@ -1254,26 +1180,13 @@ public boolean forcedToBeRaw(ReferenceContext referenceContext) {
 		if (ternary.valueIfTrue.forcedToBeRaw(referenceContext) || ternary.valueIfFalse.forcedToBeRaw(referenceContext)) {
 			return true;
 		}
-	} else if (this instanceof SwitchExpression) {
-		SwitchExpression se = (SwitchExpression) this;
-		for (Expression e : se.resultExpressions) {
+	} else if (this instanceof SwitchExpression se) {
+		for (Expression e : se.resultExpressions()) {
 			if (e.forcedToBeRaw(referenceContext))
 				return true;
 		}
 	}
 	return false;
-}
-
-/**
- * Returns an object which can be used to identify identical JSR sequence targets
- * (see TryStatement subroutine codegen)
- * or <code>null</code> if not reusable
- */
-public Object reusableJSRTarget() {
-	if (this.constant != Constant.NotAConstant && (this.implicitConversion & TypeIds.BOXING) == 0) {
-		return this.constant;
-	}
-	return null;
 }
 
 /**
@@ -1321,6 +1234,17 @@ public boolean isPolyExpression(MethodBinding method) {
 	return false;
 }
 
+// Answer if the receiver is a poly-expression in the given context.
+public final boolean isPolyExpression(ExpressionContext context) {
+	ExpressionContext prevailing = getExpressionContext();
+	try {
+		setExpressionContext(context);
+		return isPolyExpression();
+	} finally {
+		setExpressionContext(prevailing);
+	}
+}
+
 
 public void tagAsNeedCheckCast() {
     // do nothing by default
@@ -1362,7 +1286,8 @@ public void traverse(ASTVisitor visitor, ClassScope scope) {
 public boolean statementExpression() {
 	return false;
 }
-// for switch statement
+
+@Override
 public boolean isTrulyExpression() {
 	return true;
 }

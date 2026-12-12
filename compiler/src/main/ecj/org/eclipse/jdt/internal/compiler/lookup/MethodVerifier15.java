@@ -37,14 +37,12 @@ package org.eclipse.jdt.internal.compiler.lookup;
 
 
 import java.util.Arrays;
-
 import org.eclipse.jdt.internal.compiler.ast.ASTNode;
 import org.eclipse.jdt.internal.compiler.ast.AbstractMethodDeclaration;
 import org.eclipse.jdt.internal.compiler.ast.Argument;
 import org.eclipse.jdt.internal.compiler.ast.MethodDeclaration;
 import org.eclipse.jdt.internal.compiler.ast.TypeParameter;
 import org.eclipse.jdt.internal.compiler.ast.TypeReference;
-import org.eclipse.jdt.internal.compiler.classfmt.ClassFileConstants;
 import org.eclipse.jdt.internal.compiler.impl.CompilerOptions;
 import org.eclipse.jdt.internal.compiler.problem.ProblemSeverities;
 import org.eclipse.jdt.internal.compiler.util.HashtableOfObject;
@@ -89,8 +87,7 @@ void checkConcreteInheritedMethod(MethodBinding concreteMethod, MethodBinding[] 
 	boolean hasReturnNonNullDefault = analyseNullAnnotations && concreteMethod.hasNonNullDefaultForReturnType(srcMethod);
 	ParameterNonNullDefaultProvider hasParameterNonNullDefault = analyseNullAnnotations ? concreteMethod.hasNonNullDefaultForParameter(srcMethod): ParameterNonNullDefaultProvider.FALSE_PROVIDER;
 
-	for (int i = 0, l = abstractMethods.length; i < l; i++) {
-		MethodBinding abstractMethod = abstractMethods[i];
+	for (MethodBinding abstractMethod : abstractMethods) {
 		if (concreteMethod.isVarargs() != abstractMethod.isVarargs())
 			problemReporter().varargsConflict(concreteMethod, abstractMethod, this.type);
 
@@ -105,9 +102,18 @@ void checkConcreteInheritedMethod(MethodBinding concreteMethod, MethodBinding[] 
 		// bridge will be/would have been generated in the context of the super class since
 		// the bridge itself will be inherited. See https://bugs.eclipse.org/bugs/show_bug.cgi?id=298362
 		if (originalInherited.declaringClass.isInterface()) {
-			if ((TypeBinding.equalsEquals(concreteMethod.declaringClass, this.type.superclass) && this.type.superclass.isParameterizedType() && !areMethodsCompatible(concreteMethod, originalInherited))
-				|| this.type.superclass.erasure().findSuperTypeOriginatingFrom(originalInherited.declaringClass) == null)
-					this.type.addSyntheticBridgeMethod(originalInherited, concreteMethod.original());
+			// https://github.com/eclipse-jdt/eclipse.jdt.core/issues/5389
+			// If the concrete method is a default method inherited from some *interface*, then the
+			// covariant-return bridge has already been generated in that declaring interface and is
+			// simply inherited here. Do not re-generating it again.
+			boolean bridgeInheritedFromInterface =
+					concreteMethod.declaringClass.isInterface()
+					&& TypeBinding.notEquals(concreteMethod.declaringClass, this.type);
+			if (!bridgeInheritedFromInterface) {
+				if ((TypeBinding.equalsEquals(concreteMethod.declaringClass, this.type.superclass) && this.type.superclass.isParameterizedType() && !areMethodsCompatible(concreteMethod, originalInherited))
+					|| this.type.superclass.erasure().findSuperTypeOriginatingFrom(originalInherited.declaringClass) == null)
+						this.type.addSyntheticBridgeMethod(originalInherited, concreteMethod.original());
+			}
 		}
 		if (analyseNullAnnotations && !concreteMethod.isStatic() && !abstractMethod.isStatic()) {
 			checkNullSpecInheritance(concreteMethod, srcMethod, hasReturnNonNullDefault, hasParameterNonNullDefault, true, abstractMethod, abstractMethods, this.type.scope, null);
@@ -181,7 +187,7 @@ void checkForNameClash(MethodBinding currentMethod, MethodBinding inheritedMetho
 
 	if (inheritedMethod.isStatic() || currentMethod.isStatic()) {
 		MethodBinding original = inheritedMethod.original(); // can be the same as inherited
-		if (this.type.scope.compilerOptions().complianceLevel >= ClassFileConstants.JDK1_7 && currentMethod.areParameterErasuresEqual(original)) {
+		if (currentMethod.areParameterErasuresEqual(original)) {
 			problemReporter(currentMethod).methodNameClashHidden(currentMethod, inheritedMethod.declaringClass.isRawType() ? inheritedMethod : original);
 		}
 		return; // no chance of bridge method's clashing
@@ -209,8 +215,8 @@ void checkForNameClash(MethodBinding currentMethod, MethodBinding inheritedMetho
 		superType = superType.superclass(); // now start with its superclass
 		while (superType != null && superType.isValidBinding()) {
 			MethodBinding[] methods = superType.getMethods(currentMethod.selector);
-			for (int m = 0, n = methods.length; m < n; m++) {
-				MethodBinding substitute = computeSubstituteMethod(methods[m], currentMethod);
+			for (MethodBinding method : methods) {
+				MethodBinding substitute = computeSubstituteMethod(method, currentMethod);
 				if (substitute != null && !isSubstituteParameterSubsignature(currentMethod, substitute) && detectNameClash(currentMethod, substitute, true))
 					return;
 			}
@@ -237,8 +243,8 @@ void checkForNameClash(MethodBinding currentMethod, MethodBinding inheritedMetho
 			superType = interfacesToVisit[i];
 			if (superType.isValidBinding()) {
 				MethodBinding[] methods = superType.getMethods(currentMethod.selector);
-				for (int m = 0, n = methods.length; m < n; m++){
-					MethodBinding substitute = computeSubstituteMethod(methods[m], currentMethod);
+				for (MethodBinding method : methods) {
+					MethodBinding substitute = computeSubstituteMethod(method, currentMethod);
 					if (substitute != null && !isSubstituteParameterSubsignature(currentMethod, substitute) && detectNameClash(currentMethod, substitute, true))
 						return;
 				}
@@ -270,8 +276,6 @@ void checkInheritedMethods(MethodBinding inheritedMethod, MethodBinding otherInh
 	//		abstract class X extends Y implements I {}
 
 	if (inheritedMethod.isStatic()) return;
-	if (this.environment.globalOptions.complianceLevel < ClassFileConstants.JDK1_7 && inheritedMethod.declaringClass.isInterface())
-		return;  // JDK7 checks for name clashes in interface inheritance, while JDK6 and below don't. See https://bugs.eclipse.org/bugs/show_bug.cgi?id=354229
 
 	detectInheritedNameClash(inheritedMethod.original(), otherInheritedMethod.original());
 }
@@ -328,8 +332,7 @@ void checkInheritedMethods(MethodBinding[] methods, int length, boolean[] isOver
 							continue;
 					}
 
-					problemReporter().duplicateInheritedMethods(this.type, concreteMethod, methods[i],
-											this.environment.globalOptions.sourceLevel >= ClassFileConstants.JDK1_8);
+					problemReporter().duplicateInheritedMethods(this.type, concreteMethod, methods[i], true);
 					continueInvestigation = false;
 				}
 				concreteMethod = methods[i];
@@ -345,10 +348,8 @@ void checkInheritedMethods(MethodBinding[] methods, int length, boolean[] isOver
 			}
 		} else {
 			if (concreteMethod != null && concreteMethod.isDefaultMethod()) {
-				if (this.environment.globalOptions.complianceLevel >= ClassFileConstants.JDK1_8) {
-					if (!checkInheritedDefaultMethods(methods, isOverridden, length))
-						return;
-				}
+				if (!checkInheritedDefaultMethods(methods, isOverridden, length))
+					return;
 			}
 		}
 		super.checkInheritedMethods(methods, length, isOverridden, isInherited);
@@ -435,8 +436,7 @@ void checkNullSpecInheritance(MethodBinding currentMethod, AbstractMethodDeclara
 
 void reportRawReferences() {
 	CompilerOptions compilerOptions = this.type.scope.compilerOptions();
-	if (compilerOptions.sourceLevel < ClassFileConstants.JDK1_5 // shouldn't whine at all
-			|| compilerOptions.reportUnavoidableGenericTypeProblems) { // must have already whined
+	if (compilerOptions.reportUnavoidableGenericTypeProblems) { // must have already whined
 		return;
 	}
 	/* Code below is only for a method that does not override/implement a super type method. If it were to,
@@ -446,8 +446,7 @@ void reportRawReferences() {
 	for (int s = methodArray.length; --s >= 0;) {
 		if (methodArray[s] == null) continue;
 		MethodBinding[] current = (MethodBinding[]) methodArray[s];
-		for (int i = 0, length = current.length; i < length; i++) {
-			MethodBinding currentMethod = current[i];
+		for (MethodBinding currentMethod : current) {
 			if ((currentMethod.modifiers & (ExtraCompilerModifiers.AccImplementing | ExtraCompilerModifiers.AccOverriding)) == 0) {
 				AbstractMethodDeclaration methodDecl = currentMethod.sourceMethod();
 				if (methodDecl == null) return;
@@ -480,8 +479,7 @@ void reportRawReferences() {
 @Override
 public void reportRawReferences(MethodBinding currentMethod, MethodBinding inheritedMethod) {
 	CompilerOptions compilerOptions = this.type.scope.compilerOptions();
-	if (compilerOptions.sourceLevel < ClassFileConstants.JDK1_5 // shouldn't whine at all
-			|| compilerOptions.reportUnavoidableGenericTypeProblems) { // must have already whined
+	if (compilerOptions.reportUnavoidableGenericTypeProblems) { // must have already whined
 		return;
 	}
 	AbstractMethodDeclaration methodDecl = currentMethod.sourceMethod();
@@ -574,8 +572,7 @@ void checkMethods() {
 		boolean[] isInherited = new boolean[inheritedLength];
 		Arrays.fill(isInherited, true);
 		if (current != null) {
-			for (int i = 0, length1 = current.length; i < length1; i++) {
-				MethodBinding currentMethod = current[i];
+			for (MethodBinding currentMethod : current) {
 				MethodBinding[] nonMatchingInherited = null;
 				for (int j = 0; j < inheritedLength; j++) {
 					MethodBinding inheritedMethod = computeSubstituteMethod(inherited[j], currentMethod);
@@ -807,12 +804,7 @@ void checkTypeVariableMethods(TypeParameter typeParameter) {
 boolean detectInheritedNameClash(MethodBinding inherited, MethodBinding otherInherited) {
 	if (!inherited.areParameterErasuresEqual(otherInherited))
 		return false;
-	// https://bugs.eclipse.org/bugs/show_bug.cgi?id=322001
-	// https://bugs.eclipse.org/bugs/show_bug.cgi?id=323693
-	// When reporting a name clash between two inherited methods, we should not look for a
-	// signature clash, but instead should be looking for method descriptor clash.
-	if (TypeBinding.notEquals(inherited.returnType.erasure(), otherInherited.returnType.erasure()))
-		return false;
+
 	// skip it if otherInherited is defined by a subtype of inherited's declaringClass or vice versa.
 	// avoid being order sensitive and check with the roles reversed also.
 	if (TypeBinding.notEquals(inherited.declaringClass.erasure(), otherInherited.declaringClass.erasure())) {
@@ -831,12 +823,6 @@ boolean detectNameClash(MethodBinding current, MethodBinding inherited, boolean 
 	if (!current.areParameterErasuresEqual(original))
 		return false;
 	int severity = ProblemSeverities.Error;
-	if (this.environment.globalOptions.complianceLevel == ClassFileConstants.JDK1_6) {
-		// for 1.6 return types also need to be checked
-		// https://bugs.eclipse.org/bugs/show_bug.cgi?id=317719
-		if (TypeBinding.notEquals(current.returnType.erasure(), original.returnType.erasure()))
-			severity = ProblemSeverities.Warning;
-	}
 	if (!treatAsSynthetic) {
 		// For a user method, see if current class overrides the inherited method. If it does,
 		// then any grievance we may have ought to be against the current class's method and
@@ -847,8 +833,7 @@ boolean detectNameClash(MethodBinding current, MethodBinding inherited, boolean 
 		// clash to report to begin with (the common case), no penalty needs to be paid.
 		MethodBinding[] currentNamesakes = (MethodBinding[]) this.currentMethods.get(inherited.selector);
 		if (currentNamesakes.length > 1) { // we know it ought to at least one and that current is NOT the override
-			for (int i = 0, length = currentNamesakes.length; i < length; i++) {
-				MethodBinding currentMethod = currentNamesakes[i];
+			for (MethodBinding currentMethod : currentNamesakes) {
 				if (currentMethod != current && doesMethodOverride(currentMethod, inherited)) {
 					methodToCheck = currentMethod;
 					break;

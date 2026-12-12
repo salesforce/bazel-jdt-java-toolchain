@@ -17,20 +17,15 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.Iterator;
 import java.util.Set;
-
 import org.eclipse.jdt.core.compiler.CharOperation;
 import org.eclipse.jdt.internal.compiler.ClassFile;
 import org.eclipse.jdt.internal.compiler.ast.ASTNode;
-import org.eclipse.jdt.internal.compiler.classfmt.ClassFileConstants;
 import org.eclipse.jdt.internal.compiler.lookup.Binding;
-import org.eclipse.jdt.internal.compiler.lookup.FieldBinding;
 import org.eclipse.jdt.internal.compiler.lookup.LocalVariableBinding;
 import org.eclipse.jdt.internal.compiler.lookup.MethodBinding;
 import org.eclipse.jdt.internal.compiler.lookup.Scope;
 import org.eclipse.jdt.internal.compiler.lookup.TypeBinding;
-import org.eclipse.jdt.internal.compiler.lookup.TypeIds;
 import org.eclipse.jdt.internal.compiler.problem.AbortMethod;
 
 @SuppressWarnings({ "rawtypes", "unchecked" })
@@ -91,7 +86,6 @@ public class StackMapFrameCodeStream extends CodeStream {
 
 	public StackMapFrameCodeStream(ClassFile givenClassFile) {
 		super(givenClassFile);
-		this.generateAttributes |= ClassFileConstants.ATTR_STACK_MAP;
 	}
 
 	@Override
@@ -167,119 +161,6 @@ public class StackMapFrameCodeStream extends CodeStream {
 	}
 
 	@Override
-	public void recordExpressionType(TypeBinding typeBinding, int delta, boolean adjustStackDepth) {
-		if (adjustStackDepth) {
-			// optimized goto
-			// the break label already adjusted the stack depth (-1 or -2 depending on the return type)
-			// we need to adjust back to what it was
-			switch (typeBinding.id) {
-				case TypeIds.T_long:
-				case TypeIds.T_double:
-					this.stackDepth += 2;
-					break;
-				case TypeIds.T_void:
-					break;
-				default:
-					this.stackDepth++;
-					break;
-			}
-		}
-	}
-
-	/**
-	 * Macro for building a class descriptor object
-	 */
-	@Override
-	public void generateClassLiteralAccessForType(Scope scope, TypeBinding accessedType,
-			FieldBinding syntheticFieldBinding) {
-		if (accessedType.isBaseType() && accessedType != TypeBinding.NULL) {
-			getTYPE(accessedType.id);
-			return;
-		}
-
-		if (this.targetLevel >= ClassFileConstants.JDK1_5) {
-			// generation using the new ldc_w bytecode
-			this.ldc(accessedType);
-		} else {
-			// use in CLDC mode
-			BranchLabel endLabel = new BranchLabel(this);
-			if (syntheticFieldBinding != null) { // non interface case
-				fieldAccess(Opcodes.OPC_getstatic, syntheticFieldBinding, null /* default declaringClass */);
-				dup();
-				ifnonnull(endLabel);
-				pop();
-			}
-
-			/*
-			 * Macro for building a class descriptor object... using or not a field cache to store it into... this
-			 * sequence is responsible for building the actual class descriptor.
-			 *
-			 * If the fieldCache is set, then it is supposed to be the body of a synthetic access method factoring the
-			 * actual descriptor creation out of the invocation site (saving space). If the fieldCache is nil, then we
-			 * are dumping the bytecode on the invocation site, since we have no way to get a hand on the field cache to
-			 * do better.
-			 */
-
-			// Wrap the code in an exception handler to convert a ClassNotFoundException into a NoClassDefError
-
-			ExceptionLabel classNotFoundExceptionHandler = new ExceptionLabel(this,
-					TypeBinding.NULL /* represents ClassNotFoundException */);
-			classNotFoundExceptionHandler.placeStart();
-			this.ldc(accessedType == TypeBinding.NULL ? "java.lang.Object" //$NON-NLS-1$
-					: String.valueOf(accessedType.constantPoolName()).replace('/', '.'));
-			invokeClassForName();
-
-			/*
-			 * See https://bugs.eclipse.org/bugs/show_bug.cgi?id=37565 if (accessedType == BaseTypes.NullBinding) {
-			 * this.ldc("java.lang.Object"); //$NON-NLS-1$ } else if (accessedType.isArrayType()) {
-			 * this.ldc(String.valueOf(accessedType.constantPoolName()).replace('/', '.')); } else { // we make it an
-			 * array type (to avoid class initialization) this.ldc("[L" +
-			 * String.valueOf(accessedType.constantPoolName()).replace('/', '.') + ";"); //$NON-NLS-1$//$NON-NLS-2$ }
-			 * this.invokeClassForName(); if (!accessedType.isArrayType()) { // extract the component type, which
-			 * doesn't initialize the class this.invokeJavaLangClassGetComponentType(); }
-			 */
-			/*
-			 * We need to protect the runtime code from binary inconsistencies in case the accessedType is missing, the
-			 * ClassNotFoundException has to be converted into a NoClassDefError(old ex message), we thus need to build
-			 * an exception handler for this one.
-			 */
-			classNotFoundExceptionHandler.placeEnd();
-
-			if (syntheticFieldBinding != null) { // non interface case
-				dup();
-				fieldAccess(Opcodes.OPC_putstatic, syntheticFieldBinding, null /* default declaringClass */);
-			}
-			goto_(endLabel);
-			int savedStackDepth = this.stackDepth;
-			// Generate the body of the exception handler
-			/*
-			 * ClassNotFoundException on stack -- the class literal could be doing more things on the stack, which means
-			 * that the stack may not be empty at this point in the above code gen. So we save its state and restart it
-			 * from 1.
-			 */
-
-			pushExceptionOnStack(scope.getJavaLangClassNotFoundException());
-			classNotFoundExceptionHandler.place();
-
-			// Transform the current exception, and repush and throw a
-			// NoClassDefFoundError(ClassNotFound.getMessage())
-
-			newNoClassDefFoundError();
-			dup_x1();
-			swap();
-
-			// Retrieve the message from the old exception
-			invokeThrowableGetMessage();
-
-			// Send the constructor taking a message string as an argument
-			invokeNoClassDefFoundErrorStringConstructor();
-			athrow();
-			endLabel.place();
-			this.stackDepth = savedStackDepth;
-		}
-	}
-
-	@Override
 	public void generateOuterAccess(Object[] mappingSequence, ASTNode invocationSite, Binding target, Scope scope) {
 		int currentPosition = this.position;
 		super.generateOuterAccess(mappingSequence, invocationSite, target, scope);
@@ -296,16 +177,10 @@ public class StackMapFrameCodeStream extends CodeStream {
 		int size = exceptionMarkerSet.size();
 		ExceptionMarker[] markers = new ExceptionMarker[size];
 		int n = 0;
-		for (Iterator iterator = exceptionMarkerSet.iterator(); iterator.hasNext();) {
-			markers[n++] = (ExceptionMarker) iterator.next();
+		for (Object marker : exceptionMarkerSet) {
+			markers[n++] = (ExceptionMarker) marker;
 		}
 		Arrays.sort(markers);
-//  System.out.print('[');
-//  for (int n = 0; n < size; n++) {
-//  	if (n != 0) System.out.print(',');
-//  	System.out.print(positions[n]);
-//  }
-//  System.out.println(']');
 		return markers;
 	}
 
@@ -314,16 +189,10 @@ public class StackMapFrameCodeStream extends CodeStream {
 		int size = set.size();
 		int[] positions = new int[size];
 		int n = 0;
-		for (Iterator iterator = set.iterator(); iterator.hasNext();) {
-			positions[n++] = ((Integer) iterator.next()).intValue();
+		for (Object pos : set) {
+			positions[n++] = ((Integer) pos).intValue();
 		}
 		Arrays.sort(positions);
-//  System.out.print('[');
-//  for (int n = 0; n < size; n++) {
-//  	if (n != 0) System.out.print(',');
-//  	System.out.print(positions[n]);
-//  }
-//  System.out.println(']');
 		return positions;
 	}
 
@@ -511,8 +380,7 @@ public class StackMapFrameCodeStream extends CodeStream {
 	}
 
 	public void resetSecretLocals() {
-		for (int i = 0, max = this.locals.length; i < max; i++) {
-			LocalVariableBinding localVariableBinding = this.locals[i];
+		for (LocalVariableBinding localVariableBinding : this.locals) {
 			if (localVariableBinding != null && localVariableBinding.isSecret()) {
 				// all other locals are reinitialized inside the computation of their resolved positions
 				localVariableBinding.resetInitializations();

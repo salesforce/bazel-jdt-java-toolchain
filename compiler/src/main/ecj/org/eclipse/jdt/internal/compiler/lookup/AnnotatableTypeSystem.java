@@ -17,6 +17,7 @@
 package org.eclipse.jdt.internal.compiler.lookup;
 
 import org.eclipse.jdt.core.compiler.CharOperation;
+import org.eclipse.jdt.internal.compiler.ast.Wildcard;
 import org.eclipse.jdt.internal.compiler.util.Util;
 
 /* AnnotatableTypeSystem: Keep track of annotated types so as to provide unique bindings for identically annotated versions identical underlying "naked" types.
@@ -81,8 +82,7 @@ public class AnnotatableTypeSystem extends TypeSystem {
 		}
 		ArrayBinding nakedType = null;
 		TypeBinding[] derivedTypes = getDerivedTypes(leafType);
-		for (int i = 0, length = derivedTypes.length; i < length; i++) {
-			TypeBinding derivedType = derivedTypes[i];
+		for (TypeBinding derivedType : derivedTypes) {
 			if (derivedType == null) break;
 			if (!derivedType.isArrayType() || derivedType.dimensions() != dimensions || derivedType.leafComponentType() != leafType) //$IDENTITY-COMPARISON$
 				continue;
@@ -152,8 +152,7 @@ public class AnnotatableTypeSystem extends TypeSystem {
 
 		RawTypeBinding nakedType = null;
 		TypeBinding[] derivedTypes = getDerivedTypes(genericType);
-		for (int i = 0, length = derivedTypes.length; i < length; i++) {
-			TypeBinding derivedType = derivedTypes[i];
+		for (TypeBinding derivedType : derivedTypes) {
 			if (derivedType == null)
 				break;
 			if (!derivedType.isRawType() || derivedType.actualType() != genericType || derivedType.enclosingType() != enclosingType) //$IDENTITY-COMPARISON$
@@ -189,31 +188,39 @@ public class AnnotatableTypeSystem extends TypeSystem {
 		if (genericType.hasTypeAnnotations())
 			throw new IllegalStateException();
 
+		long objectBoundNullTagBits = 0;
+		if (boundKind == Wildcard.EXTENDS && bound != null && bound.id == TypeIds.T_JavaLangObject && otherBounds == null) {
+			objectBoundNullTagBits = bound.tagBits & TagBits.AnnotationNullMASK;
+			boundKind = Wildcard.UNBOUND;
+			bound = null;
+		}
+
 		WildcardBinding nakedType = null;
 		boolean useDerivedTypesOfBound = bound instanceof TypeVariableBinding || (bound instanceof ParameterizedTypeBinding && !(bound instanceof RawTypeBinding)) ;
 		TypeBinding[] derivedTypes = getDerivedTypes(useDerivedTypesOfBound ? bound : genericType);
-		for (int i = 0, length = derivedTypes.length; i < length; i++) {
-			TypeBinding derivedType = derivedTypes[i];
+		for (TypeBinding derivedType : derivedTypes) {
 			if (derivedType == null)
 				break;
 			if (!derivedType.isWildcard() || derivedType.actualType() != genericType || derivedType.rank() != rank) //$IDENTITY-COMPARISON$
 				continue;
 			if (derivedType.boundKind() != boundKind || derivedType.bound() != bound || !Util.effectivelyEqual(derivedType.additionalBounds(), otherBounds)) //$IDENTITY-COMPARISON$
 				continue;
-			if (Util.effectivelyEqual(derivedType.getTypeAnnotations(), annotations))
-				return (WildcardBinding) derivedType;
+			WildcardBinding derivedWildcard = (WildcardBinding) derivedType;
+			if (Util.effectivelyEqual(derivedType.getTypeAnnotations(), annotations) && derivedWildcard.hasNullTagBits(objectBoundNullTagBits))
+				return derivedWildcard;
 			if (!derivedType.hasTypeAnnotations())
-				nakedType = (WildcardBinding) derivedType;
+				nakedType = derivedWildcard;
 		}
 
 		if (nakedType == null)
 			nakedType = super.getWildcard(genericType, rank, bound, otherBounds, boundKind);
 
-		if (!haveTypeAnnotations(genericType, bound, otherBounds, annotations))
+		if (!haveTypeAnnotations(genericType, bound, otherBounds, annotations) && objectBoundNullTagBits == 0)
 			return nakedType;
 
 		WildcardBinding wildcard = new WildcardBinding(genericType, rank, bound, otherBounds, boundKind, this.environment);
 		wildcard.id = nakedType.id;
+		wildcard.nullTagBitsFromErasedObjectBound = objectBoundNullTagBits;
 		wildcard.setTypeAnnotations(annotations, this.isAnnotationBasedNullAnalysisEnabled);
 		return (WildcardBinding) cacheDerivedType(useDerivedTypesOfBound ? bound : genericType, nakedType, wildcard);
 	}
@@ -238,12 +245,16 @@ public class AnnotatableTypeSystem extends TypeSystem {
 				ArrayBinding arrayBinding = (ArrayBinding) type;
 				annotatedType = getArrayType(arrayBinding.leafComponentType, arrayBinding.dimensions, flattenedAnnotations(annotations));
 				break;
+			case Binding.TYPE_PARAMETER:
+				// simplified version given that type parameters have only one level of annotations.
+				// this also spares the below algorithm the need to specifically handle Binding.AWAITED_ANNOTATIONS
+				annotatedType = getAnnotatedType(type, null, annotations[0]);
+				break;
 			case Binding.BASE_TYPE:
 			case Binding.TYPE:
 			case Binding.GENERIC_TYPE:
 			case Binding.PARAMETERIZED_TYPE:
 			case Binding.RAW_TYPE:
-			case Binding.TYPE_PARAMETER:
 			case Binding.WILDCARD_TYPE:
 			case Binding.INTERSECTION_TYPE:
 			case Binding.INTERSECTION_TYPE18:
@@ -292,7 +303,7 @@ public class AnnotatableTypeSystem extends TypeSystem {
 		return annotatedType;
 	}
 
-	/* Private subroutine for public APIs. Create an annotated version of the type. To materialize the annotated version, we can't use new since
+	/* Private method for public APIs. Create an annotated version of the type. To materialize the annotated version, we can't use new since
 	   this is a general purpose method designed to deal type bindings of all types. "Clone" the incoming type, specializing for any enclosing type
 	   that may itself be possibly be annotated. This is so the binding for @Outer Outer.Inner != Outer.@Inner Inner != @Outer Outer.@Inner Inner.
 	   Likewise so the bindings for @Readonly List<@NonNull String> != @Readonly List<@Nullable String> != @Readonly List<@Interned String>
@@ -303,8 +314,7 @@ public class AnnotatableTypeSystem extends TypeSystem {
 		}
 		TypeBinding nakedType = null;
 		TypeBinding[] derivedTypes = getDerivedTypes(type);
-		for (int i = 0, length = derivedTypes.length; i < length; i++) {
-			TypeBinding derivedType = derivedTypes[i];
+		for (TypeBinding derivedType : derivedTypes) {
 			if (derivedType == null) break;
 
 			if (derivedType.enclosingType() != enclosingType || !Util.effectivelyEqual(derivedType.typeArguments(), type.typeArguments())) //$IDENTITY-COMPARISON$
@@ -376,6 +386,8 @@ public class AnnotatableTypeSystem extends TypeSystem {
 		if (baseType != null && baseType.hasTypeAnnotations())
 			return true;
 		if (someType != null && someType.hasTypeAnnotations())
+			return true;
+		if (annotations == Binding.AWAITED_ANNOTATIONS)
 			return true;
 		for (int i = 0, length = annotations == null ? 0 : annotations.length; i < length; i++)
 			if (annotations [i] != null)

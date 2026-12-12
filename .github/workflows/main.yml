@@ -52,9 +52,22 @@ jobs:
           - {language: 17, runtime: remotejdk_17} 
           - {language: 17, runtime: remotejdk_21} 
           - {language: 21, runtime: remotejdk_21} 
+          - {language: 21, runtime: remotejdk_25}
+          - {language: 25, runtime: remotejdk_25}
         
     steps:
     - uses: actions/checkout@v4
+
+    # `local_jdk` is whatever JDK the runner image has, and the image default moves on (it is 25 now). The examples need
+    # a local JDK that is not newer than what they support: JDK 24+ refuses to start with the
+    # -Djava.security.manager=allow flag of the JUnit test, and the javac example toolchains run javac on JDK 21.
+    # Pin it. JDK 25 is covered by the remotejdk_25 rows.
+    - name: Pin local JDK
+      if: ${{ matrix.java_versions.runtime == 'local_jdk' }}
+      uses: actions/setup-java@v4
+      with:
+        distribution: temurin
+        java-version: '21'
 
     - name: Mount bazel cache
       uses: actions/cache@v4

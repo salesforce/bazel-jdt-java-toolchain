@@ -1,5 +1,5 @@
 /*******************************************************************************
- * Copyright (c) 2006, 2022 IBM Corporation and others.
+ * Copyright (c) 2006, 2024 IBM Corporation and others.
  *
  * This program and the accompanying materials
  * are made available under the terms of the Eclipse Public License 2.0
@@ -24,29 +24,14 @@ import java.nio.charset.Charset;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.text.MessageFormat;
-import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.Collection;
-import java.util.Collections;
-import java.util.HashMap;
-import java.util.Iterator;
-import java.util.List;
-import java.util.Locale;
-import java.util.Map;
-import java.util.MissingResourceException;
-import java.util.Objects;
-import java.util.ResourceBundle;
-import java.util.ServiceLoader;
-import java.util.Set;
-import java.util.StringTokenizer;
-
+import java.util.*;
+import java.util.function.Function;
 import javax.lang.model.SourceVersion;
 import javax.tools.FileObject;
 import javax.tools.JavaFileObject;
 import javax.tools.JavaFileObject.Kind;
 import javax.tools.StandardJavaFileManager;
 import javax.tools.StandardLocation;
-
 import org.eclipse.jdt.core.compiler.IProblem;
 import org.eclipse.jdt.internal.compiler.DefaultErrorHandlingPolicies;
 import org.eclipse.jdt.internal.compiler.batch.FileSystem;
@@ -54,7 +39,6 @@ import org.eclipse.jdt.internal.compiler.batch.FileSystem.Classpath;
 import org.eclipse.jdt.internal.compiler.batch.Main;
 import org.eclipse.jdt.internal.compiler.batch.Main.ResourceBundleFactory;
 import org.eclipse.jdt.internal.compiler.batch.ModuleFinder;
-import org.eclipse.jdt.internal.compiler.classfmt.ClassFileConstants;
 import org.eclipse.jdt.internal.compiler.env.AccessRestriction;
 import org.eclipse.jdt.internal.compiler.env.AccessRule;
 import org.eclipse.jdt.internal.compiler.env.AccessRuleSet;
@@ -167,13 +151,14 @@ public class EclipseFileManager implements StandardJavaFileManager {
 			Archive archive = this.getArchive(file);
 			if (archive != Archive.UNKNOWN_ARCHIVE) {
 				String key = normalizedPackageName;
+				boolean findAll = key.length() == 0;
 				if (!normalizedPackageName.endsWith("/")) {//$NON-NLS-1$
 					key += '/';
 				}
 				// we have an archive file
 				if (recurse) {
 					for (String packageName : archive.allPackages()) {
-						if (packageName.startsWith(key)) {
+						if (findAll || packageName.startsWith(key)) {
 							List<String[]> types = archive.getTypes(packageName);
 							if (types != null) {
 								for (String[] entry : types) {
@@ -231,11 +216,12 @@ public class EclipseFileManager implements StandardJavaFileManager {
 	private Iterable<? extends File> concatFiles(Iterable<? extends File> iterable, Iterable<? extends File> iterable2) {
 		ArrayList<File> list = new ArrayList<>();
 		if (iterable2 == null) return iterable;
-		for (Iterator<? extends File> iterator = iterable.iterator(); iterator.hasNext(); ) {
-			list.add(iterator.next());
+		if (iterable == null) return iterable2;
+		for (File file : iterable) {
+			list.add(file);
 		}
-		for (Iterator<? extends File> iterator = iterable2.iterator(); iterator.hasNext(); ) {
-			list.add(iterator.next());
+		for (File file : iterable2) {
+			list.add(file);
 		}
 		return list;
 	}
@@ -337,15 +323,6 @@ public class EclipseFileManager implements StandardJavaFileManager {
 
 	Iterable<? extends File> getDefaultBootclasspath() {
 		List<File> files = new ArrayList<>();
-		String javaversion = System.getProperty("java.version");//$NON-NLS-1$
-		if(javaversion.length() > 3)
-			javaversion = javaversion.substring(0, 3);
-		long jdkLevel = CompilerOptions.versionToJdkLevel(javaversion);
-		if (jdkLevel < ClassFileConstants.JDK1_6) {
-			// wrong jdk - 1.6 or above is required
-			return null;
-		}
-
 		for (FileSystem.Classpath classpath : org.eclipse.jdt.internal.compiler.util.Util.collectFilesNames()) {
 			files.add(new File(classpath.getPath()));
 		}
@@ -810,9 +787,6 @@ public class EclipseFileManager implements StandardJavaFileManager {
 						throw new IllegalArgumentException();
 					}
 				case "-extdirs": //$NON-NLS-1$
-					if (this.isOnJvm9) {
-						throw new IllegalArgumentException();
-					}
 					if (remaining.hasNext()) {
 						Iterable<? extends File> iterable = getLocation(StandardLocation.PLATFORM_CLASS_PATH);
 						setLocation(StandardLocation.PLATFORM_CLASS_PATH,
@@ -959,7 +933,7 @@ public class EclipseFileManager implements StandardJavaFileManager {
 	}
 
 	private boolean isJrt(File f) {
-		return f.getName().equalsIgnoreCase(JrtFileSystem.BOOT_MODULE);
+		return Util.isJrt(f.getName());
 	}
 
 	/* (non-Javadoc)
@@ -1018,12 +992,12 @@ public class EclipseFileManager implements StandardJavaFileManager {
 			Iterable<? extends File> iterable2) {
 		if (iterable2 == null) return iterable;
 		ArrayList<File> list = new ArrayList<>();
-		for (Iterator<? extends File> iterator = iterable2.iterator(); iterator.hasNext(); ) {
-			list.add(iterator.next());
+		for (File file : iterable2) {
+			list.add(file);
 		}
 		if (iterable != null) {
-			for (Iterator<? extends File> iterator = iterable.iterator(); iterator.hasNext(); ) {
-				list.add(iterator.next());
+			for (File file : iterable) {
+				list.add(file);
 			}
 		}
 		return list;
@@ -1036,11 +1010,14 @@ public class EclipseFileManager implements StandardJavaFileManager {
 	 */
 	@Override
 	public void setLocation(Location location, Iterable<? extends File> files) throws IOException {
+		internalSetLocation(location, files);
+		initModules(location, files, Function.identity());
+	}
+	private void internalSetLocation(Location location, Iterable<? extends File> files) {
 		if (location.isOutputLocation() && files != null) {
 			// output location
 			int count = 0;
-			for (Iterator<? extends File> iterator = files.iterator(); iterator.hasNext(); ) {
-				iterator.next();
+			for (@SuppressWarnings("unused") File file : files) {
 				count++;
 			}
 			if (count != 1) {
@@ -1422,9 +1399,11 @@ public class EclipseFileManager implements StandardJavaFileManager {
 
 	@Override
 	public void setLocationFromPaths(Location location, Collection<? extends Path> paths) throws IOException {
-		setLocation(location, getFiles(paths));
+		internalSetLocation(location, getFiles(paths));
+		initModules(location, paths, Path::toFile);
+	}
+	private <P> void initModules(Location location, Iterable<? extends P> paths, Function<P,File> toFile) throws IOException {
 		if (location == StandardLocation.MODULE_PATH || location == StandardLocation.MODULE_SOURCE_PATH) {
-			// FIXME: same for module source path?
 			Map<String, String> options = new HashMap<>();
 			// FIXME: Find a way to get the options from the EclipseCompiler and pass it to the parser.
 			String latest = CompilerOptions.getLatestVersion();
@@ -1437,15 +1416,19 @@ public class EclipseFileManager implements StandardJavaFileManager {
 						DefaultErrorHandlingPolicies.proceedWithAllProblems(),
 						compilerOptions,
 						new DefaultProblemFactory());
-			for (Path path : paths) {
-				List<Classpath> mp = ModuleFinder.findModules(path.toFile(), null,
-						new Parser(problemReporter, true), null, true, this.releaseVersion);
-				for (Classpath cp : mp) {
-					Collection<String> moduleNames = cp.getModuleNames(null);
-					for (String string : moduleNames) {
-						Path p = Paths.get(cp.getPath());
-						setLocationForModule(location, string,  Collections.singletonList(p));
+			for (P path : paths) {
+				try {
+					List<Classpath> mp = ModuleFinder.findModules(toFile.apply(path), null,
+							new Parser(problemReporter, true), null, true, this.releaseVersion);
+					for (Classpath cp : mp) {
+						Collection<String> moduleNames = cp.getModuleNames(null);
+						for (String string : moduleNames) {
+							Path p = Paths.get(cp.getPath());
+							setLocationForModule(location, string,  Collections.singletonList(p));
+						}
 					}
+				} catch (IllegalArgumentException iae) { // e.g., from ModuleFinder.scanForModule(Classpath, File, Parser, boolean, String)
+					// ignore
 				}
 			}
 		}

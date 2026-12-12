@@ -1,5 +1,5 @@
 /*******************************************************************************
- * Copyright (c) 2000, 2017 IBM Corporation and others.
+ * Copyright (c) 2000, 2026 IBM Corporation and others.
  *
  * This program and the accompanying materials
  * are made available under the terms of the Eclipse Public License 2.0
@@ -27,11 +27,12 @@ package org.eclipse.jdt.internal.compiler.lookup;
 
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
-
-import org.eclipse.jdt.internal.compiler.ast.*;
-import org.eclipse.jdt.internal.compiler.classfmt.ClassFileConstants;
+import org.eclipse.jdt.internal.compiler.ast.MethodDeclaration;
+import org.eclipse.jdt.internal.compiler.ast.TypeDeclaration;
+import org.eclipse.jdt.internal.compiler.ast.TypeReference;
 import org.eclipse.jdt.internal.compiler.impl.CompilerOptions;
 import org.eclipse.jdt.internal.compiler.problem.ProblemReporter;
 import org.eclipse.jdt.internal.compiler.util.HashtableOfObject;
@@ -90,17 +91,13 @@ boolean areReturnTypesCompatible(MethodBinding one, MethodBinding two) {
 }
 public static boolean areReturnTypesCompatible(MethodBinding one, MethodBinding two, LookupEnvironment environment) {
 	if (TypeBinding.equalsEquals(one.returnType, two.returnType)) return true;
-	if (environment.globalOptions.sourceLevel >= ClassFileConstants.JDK1_5) {
-		// short is compatible with int, but as far as covariance is concerned, its not
-		if (one.returnType.isBaseType()) return false;
+	// short is compatible with int, but as far as covariance is concerned, its not
+	if (one.returnType.isBaseType()) return false;
 
-		if (!one.declaringClass.isInterface() && one.declaringClass.id == TypeIds.T_JavaLangObject)
-			return two.returnType.isCompatibleWith(one.returnType); // interface methods inherit from Object
+	if (!one.declaringClass.isInterface() && one.declaringClass.id == TypeIds.T_JavaLangObject)
+		return two.returnType.isCompatibleWith(one.returnType); // interface methods inherit from Object
 
-		return one.returnType.isCompatibleWith(two.returnType);
-	} else {
-		return areTypesEqual(one.returnType.erasure(), two.returnType.erasure());
-	}
+	return one.returnType.isCompatibleWith(two.returnType);
 }
 boolean canSkipInheritedMethods() {
 	if (this.type.superclass() != null && this.type.superclass().isAbstract())
@@ -186,8 +183,8 @@ void checkAgainstInheritedMethods(MethodBinding currentMethod, MethodBinding[] m
 			if(inheritedMethod.isSynchronized() && !currentMethod.isSynchronized()) {
 				problemReporter(currentMethod).missingSynchronizedOnInheritedMethod(currentMethod, inheritedMethod);
 			}
-			if (options.reportDeprecationWhenOverridingDeprecatedMethod && inheritedMethod.isViewedAsDeprecated()) {
-				if (!currentMethod.isViewedAsDeprecated() || options.reportDeprecationInsideDeprecatedCode) {
+			if (options.reportDeprecationWhenOverridingDeprecatedMethod && inheritedMethod.isDeprecated()) {
+				if (!currentMethod.isDeprecated() || options.reportDeprecationInsideDeprecatedCode) {
 					// check against the other inherited methods to see if they hide this inheritedMethod
 					ReferenceBinding declaringClass = inheritedMethod.declaringClass;
 					if (declaringClass.isInterface())
@@ -308,8 +305,8 @@ void checkForRedundantSuperinterfaces(ReferenceBinding superclass, ReferenceBind
 				}
 				redundantInterfaces.add(implementedInterface);
 				TypeReference[] refs = this.type.scope.referenceContext.superInterfaces;
-				for (int r = 0, rl = refs.length; r < rl; r++) {
-					if (TypeBinding.equalsEquals(refs[r].resolvedType, toCheck)) {
+				for (TypeReference ref : refs) {
+					if (TypeBinding.equalsEquals(ref.resolvedType, toCheck)) {
 						problemReporter().redundantSuperInterface(this.type, refs[j], implementedInterface, toCheck);
 						break; // https://bugs.eclipse.org/bugs/show_bug.cgi?id=320911
 					}
@@ -320,13 +317,12 @@ void checkForRedundantSuperinterfaces(ReferenceBinding superclass, ReferenceBind
 	}
 
 	ReferenceBinding[] itsInterfaces = null;
-	SimpleSet inheritedInterfaces = new SimpleSet(5);
+	Set<ReferenceBinding> inheritedInterfaces = new LinkedHashSet<>();
 	ReferenceBinding superType = superclass;
 	while (superType != null && superType.isValidBinding()) {
 		if ((itsInterfaces = superType.superInterfaces()) != Binding.NO_SUPERINTERFACES) {
-			for (int i = 0, l = itsInterfaces.length; i < l; i++) {
-				ReferenceBinding inheritedInterface = itsInterfaces[i];
-				if (!inheritedInterfaces.includes(inheritedInterface) && inheritedInterface.isValidBinding()) {
+			for (ReferenceBinding inheritedInterface : itsInterfaces) {
+				if (!inheritedInterfaces.contains(inheritedInterface) && inheritedInterface.isValidBinding()) {
 					if (interfacesToCheck.includes(inheritedInterface)) {
 						if (redundantInterfaces == null) {
 							redundantInterfaces = new SimpleSet(3);
@@ -335,9 +331,9 @@ void checkForRedundantSuperinterfaces(ReferenceBinding superclass, ReferenceBind
 						}
 						redundantInterfaces.add(inheritedInterface);
 						TypeReference[] refs = this.type.scope.referenceContext.superInterfaces;
-						for (int r = 0, rl = refs.length; r < rl; r++) {
-							if (TypeBinding.equalsEquals(refs[r].resolvedType, inheritedInterface)) {
-								problemReporter().redundantSuperInterface(this.type, refs[r], inheritedInterface, superType);
+						for (TypeReference ref : refs) {
+							if (TypeBinding.equalsEquals(ref.resolvedType, inheritedInterface)) {
+								problemReporter().redundantSuperInterface(this.type, ref, inheritedInterface, superType);
 								break;
 							}
 						}
@@ -350,10 +346,9 @@ void checkForRedundantSuperinterfaces(ReferenceBinding superclass, ReferenceBind
 		superType = superType.superclass();
 	}
 
-	int nextPosition = inheritedInterfaces.elementSize;
+	int nextPosition = inheritedInterfaces.size();
 	if (nextPosition == 0) return;
-	ReferenceBinding[] interfacesToVisit = new ReferenceBinding[nextPosition];
-	inheritedInterfaces.asArray(interfacesToVisit);
+	ReferenceBinding[] interfacesToVisit = inheritedInterfaces.toArray(ReferenceBinding[]::new);
 	for (int i = 0; i < nextPosition; i++) {
 		superType = interfacesToVisit[i];
 		if ((itsInterfaces = superType.superInterfaces()) != Binding.NO_SUPERINTERFACES) {
@@ -362,7 +357,7 @@ void checkForRedundantSuperinterfaces(ReferenceBinding superclass, ReferenceBind
 				System.arraycopy(interfacesToVisit, 0, interfacesToVisit = new ReferenceBinding[nextPosition + itsLength + 5], 0, nextPosition);
 			for (int a = 0; a < itsLength; a++) {
 				ReferenceBinding inheritedInterface = itsInterfaces[a];
-				if (!inheritedInterfaces.includes(inheritedInterface) && inheritedInterface.isValidBinding()) {
+				if (!inheritedInterfaces.contains(inheritedInterface) && inheritedInterface.isValidBinding()) {
 					if (interfacesToCheck.includes(inheritedInterface)) {
 						if (redundantInterfaces == null) {
 							redundantInterfaces = new SimpleSet(3);
@@ -371,9 +366,9 @@ void checkForRedundantSuperinterfaces(ReferenceBinding superclass, ReferenceBind
 						}
 						redundantInterfaces.add(inheritedInterface);
 						TypeReference[] refs = this.type.scope.referenceContext.superInterfaces;
-						for (int r = 0, rl = refs.length; r < rl; r++) {
-							if (TypeBinding.equalsEquals(refs[r].resolvedType, inheritedInterface)) {
-								problemReporter().redundantSuperInterface(this.type, refs[r], inheritedInterface, superType);
+						for (TypeReference ref : refs) {
+							if (TypeBinding.equalsEquals(ref.resolvedType, inheritedInterface)) {
+								problemReporter().redundantSuperInterface(this.type, ref, inheritedInterface, superType);
 								break;
 							}
 						}
@@ -497,7 +492,7 @@ void checkPackagePrivateAbstractMethod(MethodBinding abstractMethod) {
 			MethodBinding[] methods = superType.getMethods(selector);
 			nextMethod : for (int m = methods.length; --m >= 0;) {
 				MethodBinding method = methods[m];
-				if (method.isPrivate() || method.isConstructor() || method.isDefaultAbstract())
+				if (method.isPrivate() || method.isConstructor())
 					continue nextMethod;
 				if (areMethodsCompatible(method, abstractMethod))
 					return; // found concrete implementation of abstract method in same package
@@ -548,12 +543,11 @@ void computeInheritedMethods(ReferenceBinding superclass, ReferenceBinding[] sup
 		MethodBinding[] methods = superType.unResolvedMethods();
 		nextMethod : for (int m = methods.length; --m >= 0;) {
 			MethodBinding inheritedMethod = methods[m];
-			if (inheritedMethod.isPrivate() || inheritedMethod.isConstructor() || inheritedMethod.isDefaultAbstract())
+			if (inheritedMethod.isPrivate() || inheritedMethod.isConstructor())
 				continue nextMethod;
 			MethodBinding[] existingMethods = (MethodBinding[]) this.inheritedMethods.get(inheritedMethod.selector);
 			if (existingMethods != null) {
-				existing : for (int i = 0, length = existingMethods.length; i < length; i++) {
-					MethodBinding existingMethod = existingMethods[i];
+				existing : for (MethodBinding existingMethod : existingMethods) {
 					// https://bugs.eclipse.org/bugs/show_bug.cgi?id=302358, skip inherited method only if any overriding version
 					// in a subclass is guaranteed to have the same erasure as an existing method.
 					if (TypeBinding.notEquals(existingMethod.declaringClass, inheritedMethod.declaringClass) && areMethodsCompatible(existingMethod, inheritedMethod) && !canOverridingMethodDifferInErasure(existingMethod, inheritedMethod)) {
@@ -586,8 +580,8 @@ void computeInheritedMethods(ReferenceBinding superclass, ReferenceBinding[] sup
 			} else {
 				MethodBinding[] nonVisible = (MethodBinding[]) nonVisibleDefaultMethods.get(inheritedMethod.selector);
 				if (nonVisible != null && inheritedMethod.isAbstract())
-					for (int i = 0, l = nonVisible.length; i < l; i++)
-						if (areMethodsCompatible(nonVisible[i], inheritedMethod))
+					for (MethodBinding binding : nonVisible)
+						if (areMethodsCompatible(binding, inheritedMethod))
 							continue nextMethod;
 				if (nonVisible == null) {
 					nonVisible = new MethodBinding[] {inheritedMethod};
@@ -695,7 +689,7 @@ void computeMethods() {
 	this.currentMethods = new HashtableOfObject(size == 0 ? 1 : size); // maps method selectors to an array of methods... must search to match paramaters & return type
 	for (int m = size; --m >= 0;) {
 		MethodBinding method = methods[m];
-		if (!(method.isConstructor() || method.isDefaultAbstract())) { // keep all methods which are NOT constructors or default abstract
+		if (!method.isConstructor()) { // keep all methods which are NOT constructors or default abstract
 			MethodBinding[] existingMethods = (MethodBinding[]) this.currentMethods.get(method.selector);
 			if (existingMethods == null)
 				existingMethods = new MethodBinding[1];
@@ -781,7 +775,7 @@ static boolean couldMethodOverride(MethodBinding method, MethodBinding inherited
 		if (inheritedMethod.isProtected() && !method.isProtected())
 			return false;
 	}
-	return true;
+	return method.parameters.length == inheritedMethod.parameters.length;
 }
 
 // Answer whether the method overrides the inheritedMethod
@@ -934,8 +928,8 @@ static boolean hasGenericParameter(MethodBinding method) {
 
 	// may be only the return type that is generic, need to check parameters
 	TypeBinding[] params = method.parameters;
-	for (int i = 0, l = params.length; i < l; i++) {
-		TypeBinding param = params[i].leafComponentType();
+	for (TypeBinding binding : params) {
+		TypeBinding param = binding.leafComponentType();
 		if (param instanceof ReferenceBinding) {
 			int modifiers = ((ReferenceBinding) param).modifiers;
 			if ((modifiers & ExtraCompilerModifiers.AccGenericSignature) != 0)

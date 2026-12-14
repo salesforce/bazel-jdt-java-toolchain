@@ -138,40 +138,40 @@ http_file(
     name = "bazel_org_jacoco_core_jar",
     downloaded_file_path = "org.jacoco.core.jar",
     urls = [
-        "https://github.com/bazelbuild/bazel/raw/ad8ea5aed2c97c4dbbe577fb69adbd51746f6a51/third_party/java/jacoco/org.jacoco.core-0.8.11.jar"
+        "https://github.com/bazelbuild/bazel/raw/1ec21d9228a9b0aad0acfbf812f62e13f6addb88/third_party/java/jacoco/org.jacoco.core-0.8.14.jar"
     ],
-    sha256 = "fcd188c688473fc8dcc0c6caaf355e7b389502243527c33b9597a3ec28791f47",
+    sha256 = "28abbf0eea5a08e4f24097f2fbac663ca17c341c25c3a04d90d6cd325943c995",
 )
 
 http_file(
     name = "bazel_org_jacoco_core_srcjar",
     downloaded_file_path = "org.jacoco.core-sources.jar",
     urls = [
-        "https://github.com/bazelbuild/bazel/raw/ad8ea5aed2c97c4dbbe577fb69adbd51746f6a51/third_party/java/jacoco/org.jacoco.core-0.8.11-sources.jar"
+        "https://github.com/bazelbuild/bazel/raw/1ec21d9228a9b0aad0acfbf812f62e13f6addb88/third_party/java/jacoco/org.jacoco.core-0.8.14-sources.jar"
     ],
-    sha256 = "6856d98a837c669f33284df0104130000b12eaf38f04374c6d753eb03c65d93a",
+    sha256 = "1550fd5081ecd2c2ad053994c23d91a4cef6dcbed4c4dac95130e7d75fa9cd3c",
 )
 
 jvm_maven_import_external(
     name = "rules_jdt_org_ow2_asm_asm",
-    artifact = "org.ow2.asm:asm:jar:9.6",
-    artifact_sha256 = "3c6fac2424db3d4a853b669f4e3d1d9c3c552235e19a319673f887083c2303a1",
+    artifact = "org.ow2.asm:asm:jar:9.10",
+    artifact_sha256 = "34f38c5d5e8bcb32cbd2d11e44bc12725be1ccdb87c3c96000af57fd81df6e64",
     licenses = ["notice"],
     server_urls = _DEFAULT_REPOSITORIES,
 )
 
 jvm_maven_import_external(
     name = "rules_jdt_org_ow2_asm_asm_analysis",
-    artifact = "org.ow2.asm:asm-analysis:jar:9.6",
-    artifact_sha256 = "d92832d7c37edc07c60e2559ac6118b31d642e337a6671edcb7ba9fae68edbbb",
+    artifact = "org.ow2.asm:asm-analysis:jar:9.10",
+    artifact_sha256 = "9a69627e0a244fea382c89c6c7e0ea09c0301666724ef2b4eb8a99e8e1850a62",
     server_urls = _DEFAULT_REPOSITORIES,
     deps = ["@rules_jdt_org_ow2_asm_asm_tree"],
 )
 
 jvm_maven_import_external(
     name = "rules_jdt_org_ow2_asm_asm_commons",
-    artifact = "org.ow2.asm:asm-commons:jar:9.6",
-    artifact_sha256 = "7aefd0d5c0901701c69f7513feda765fb6be33af2ce7aa17c5781fc87657c511",
+    artifact = "org.ow2.asm:asm-commons:jar:9.10",
+    artifact_sha256 = "4282689aaa9a7023dd7a9ccd0bcca39aca49863e16d1ac709b392a6f36a50bfb",
     server_urls = _DEFAULT_REPOSITORIES,
     deps = [
         "@rules_jdt_org_ow2_asm_asm",
@@ -182,16 +182,16 @@ jvm_maven_import_external(
 
 jvm_maven_import_external(
     name = "rules_jdt_org_ow2_asm_asm_tree",
-    artifact = "org.ow2.asm:asm-tree:jar:9.6",
-    artifact_sha256 = "c43ecf17b539c777e15da7b5b86553b377e2d39a683de6285567d5283888e7ef",
+    artifact = "org.ow2.asm:asm-tree:jar:9.10",
+    artifact_sha256 = "02a58618b38c7748e9ce4adff00d1080ced507f309e50b8643b703532ef347e0",
     server_urls = _DEFAULT_REPOSITORIES,
     deps = ["@rules_jdt_org_ow2_asm_asm"],
 )
 
 jvm_maven_import_external(
     name = "rules_jdt_org_ow2_asm_asm_util",
-    artifact = "org.ow2.asm:asm-util:jar:9.6",
-    artifact_sha256 = "c635a7402f4aa9bf66b2f4230cea62025a0fe1cd63e8729adefc9b1994fac4c3",
+    artifact = "org.ow2.asm:asm-util:jar:9.10",
+    artifact_sha256 = "6c7ee48bc06a9abf13297a884797451bdb65ee6e16a59c6c5cc66642d487a139",
     server_urls = _DEFAULT_REPOSITORIES,
     deps = [
         "@rules_jdt_org_ow2_asm_asm",

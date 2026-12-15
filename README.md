@@ -27,7 +27,7 @@ Have a look at `jdt/BUILD` to see which JDKs are supported.
 
 For `bazel coverage`, the builder instruments the classes with its own JaCoCo, while the coverage runner that runs the
 tests comes from `rules_java`, and both must have the same JaCoCo version. Since release 1.4.0, the builder uses
-JaCoCo 0.8.14, which needs `rules_java` 9.5.0 or later (`java_tools` v19.0 or later). With an older `rules_java`, the
+JaCoCo 0.8.14, which needs `rules_java` 9.3.0 or later (`java_tools` v18.1 or later). With an older `rules_java`, the
 tests fail with `NoClassDefFoundError: org/jacoco/agent/rt/internal_29a6edd/Offline`, so stay on release 1.3.0 until
 you upgrade `rules_java`.
 

@@ -100,7 +100,9 @@ jobs:
       run: |
         cd examples/
         bazelisk coverage --config=${{ matrix.compiler }} --java_runtime_version=${{ matrix.java_versions.runtime }}  --java_language_version=${{ matrix.java_versions.language }} --instrumentation_filter='^//java[/:]' //java/test:ExampleTest
-        grep -q 'SF:java/example/simplest/application/HelloWorld.java' bazel-testlogs/java/test/ExampleTest/coverage.dat
+        # HelloWorld.java needs an executed line (DA:<line>,<hits> with hits > 0), which it doesn't have if the builder
+        # fell back to the uninstrumented classes
+        awk '/^SF:/ { f = ($0 ~ /\/HelloWorld\.java$/) } f && /^DA:/ { split(substr($0, 4), d, ","); if (d[2] > 0) hit = 1 } END { exit !hit }' bazel-testlogs/java/test/ExampleTest/coverage.dat
 
     - name: Test Compile with source 11 target 17
       if: ${{ (matrix.java_versions.language == '11' && matrix.java_versions.runtime == 'remotejdk_17') || (matrix.java_versions.language == '17' && matrix.java_versions.runtime == 'remotejdk_21') }}

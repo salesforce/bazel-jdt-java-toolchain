@@ -9,6 +9,7 @@ java_junit5_test(
         artifact("org.junit.jupiter:junit-jupiter-engine"),
     ],
     deps = [
+        "//java:simple1",
         artifact("org.junit.jupiter:junit-jupiter-api"),
         artifact("org.junit.platform:junit-platform-launcher"),
         artifact("org.junit.platform:junit-platform-reporting"),

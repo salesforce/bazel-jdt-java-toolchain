@@ -93,7 +93,15 @@ jobs:
         cd examples/
         bazelisk build --config=${{ matrix.compiler }} --java_runtime_version=${{ matrix.java_versions.runtime }}  --java_language_version=${{ matrix.java_versions.language }} //...
         bazelisk test --config=${{ matrix.compiler }} --config=debug --java_runtime_version=${{ matrix.java_versions.runtime }}  --java_language_version=${{ matrix.java_versions.language }} //...
-      
+
+    # the toolchain instruments the libraries with its JaCoCo, so the test fails if the coverage runner of rules_java has
+    # another one (NoClassDefFoundError: org/jacoco/agent/rt/internal_<hash>/Offline)
+    - name: Test Coverage
+      run: |
+        cd examples/
+        bazelisk coverage --config=${{ matrix.compiler }} --java_runtime_version=${{ matrix.java_versions.runtime }}  --java_language_version=${{ matrix.java_versions.language }} --instrumentation_filter='^//java[/:]' //java/test:ExampleTest
+        grep -q 'SF:java/example/simplest/application/HelloWorld.java' bazel-testlogs/java/test/ExampleTest/coverage.dat
+
     - name: Test Compile with source 11 target 17
       if: ${{ (matrix.java_versions.language == '11' && matrix.java_versions.runtime == 'remotejdk_17') || (matrix.java_versions.language == '17' && matrix.java_versions.runtime == 'remotejdk_21') }}
       run: |
